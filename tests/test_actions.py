@@ -17,7 +17,11 @@ LOGGED_IN = {
     "user_domain_name": "Default",
     "token": "a-token",
 }
-VERBS = [doing.name for doing in resources.CATALOGUE["servers"].actions]
+SERVER_ACTIONS = resources.CATALOGUE["servers"].actions
+# Verbs that act at once, and verbs that ask first. They behave
+# differently enough to deserve different tests.
+VERBS = [doing.name for doing in SERVER_ACTIONS if not doing.confirm]
+ASKING = [doing.name for doing in SERVER_ACTIONS if doing.confirm]
 
 
 @pytest.fixture
@@ -191,3 +195,68 @@ class TestWhatHasNoActions:
         anonymous = app.test_client()
         response = anonymous.post(url("stop"))
         assert response.headers["Location"].startswith("/login")
+
+
+@pytest.mark.parametrize("verb", ASKING)
+class TestWhatCannotBeUndone:
+    def test_it_asks_before_doing_anything(self, client, cloud, verb):
+        response = client.post(url(verb))
+        assert response.status_code == 200  # a page, not a redirect
+        getattr(cloud.compute, f"{verb}_server").assert_not_called()
+
+    def test_the_question_names_the_thing_and_says_it_is_final(
+        self, client, cloud, verb
+    ):
+        page = client.post(url(verb)).get_data(as_text=True)
+        assert "plum" in page
+        assert "cannot be undone" in page
+
+    def test_the_question_offers_a_way_out(self, client, cloud, verb):
+        page = client.post(url(verb)).get_data(as_text=True)
+        assert f'href="/projects/{PROJECT}/servers/{SERVER}"' in page
+
+    def test_answering_it_does_the_thing(self, client, cloud, verb):
+        client.post(url(verb), data={"confirmed": verb})
+        getattr(cloud.compute, f"{verb}_server").assert_called_once_with(SERVER)
+
+    def test_a_confirmation_of_something_else_does_not_count(
+        self, client, cloud, verb
+    ):
+        """Otherwise one answered question answers all of them."""
+        client.post(url(verb), data={"confirmed": "stop"})
+        getattr(cloud.compute, f"{verb}_server").assert_not_called()
+
+    def test_the_question_still_needs_a_token(self, client, cloud, verb):
+        response = client.post(
+            url(verb), data={"confirmed": verb}, csrf_token=False
+        )
+        assert response.status_code == 400
+        getattr(cloud.compute, f"{verb}_server").assert_not_called()
+
+    def test_afterwards_you_land_on_the_listing(self, client, cloud, verb):
+        """There is no page for the thing any more."""
+        response = client.post(url(verb), data={"confirmed": verb})
+        assert response.headers["Location"] == f"/projects/{PROJECT}/servers"
+
+    def test_but_a_refusal_leaves_you_where_you_were(self, client, cloud, verb):
+        getattr(cloud.compute, f"{verb}_server").side_effect = (
+            openstack.exceptions.ConflictException("no", http_status=409)
+        )
+        response = client.post(url(verb), data={"confirmed": verb})
+        assert response.headers["Location"] == (
+            f"/projects/{PROJECT}/servers/{SERVER}"
+        )
+
+    def test_it_says_what_it_did(self, client, cloud, verb):
+        page = client.post(
+            url(verb), data={"confirmed": verb}, follow_redirects=True
+        ).get_data(as_text=True)
+        said = re.search(r'<p class="flash done">(.*?)</p>', page, re.S)
+        assert said and "plum" in said.group(1)
+
+
+def test_the_button_is_on_the_page(client, cloud):
+    page = client.get(f"/projects/{PROJECT}/servers/{SERVER}").get_data(as_text=True)
+    for doing in SERVER_ACTIONS:
+        assert f"/servers/{SERVER}/{doing.name}" in page
+        assert f">{doing.label}<" in page

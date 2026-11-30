@@ -157,3 +157,6 @@ dd { font-family: ui-monospace, monospace; font-size: 0.9em; }
 
 .actions { display: flex; gap: 0.5rem; margin-bottom: 1.2rem; }
 .flash.done { border-left-color: seagreen; }
+
+.dangerous { border-color: crimson; }
+.actions .clear { align-self: center; color: var(--dim); font-size: 0.85rem; }

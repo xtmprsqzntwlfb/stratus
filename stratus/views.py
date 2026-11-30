@@ -231,6 +231,30 @@ def act(project_id, kind, item_id, action):
         # in the message afterwards.
         found = resource.fetch(connection, item_id)
         named = found.name or item_id
+        here = flask.url_for(
+            "ui.act",
+            project_id=project_id,
+            kind=kind,
+            item_id=item_id,
+            action=action,
+        )
+        back = flask.url_for(
+            "ui.item", project_id=project_id, kind=kind, item_id=item_id
+        )
+        if doing.confirm and flask.request.form.get("confirmed") != doing.name:
+            # Named rather than merely ticked, so that a confirmation of
+            # one thing cannot be replayed as a confirmation of another.
+            return flask.render_template(
+                "confirm.html",
+                heading=f"{doing.label} {named}?",
+                question=doing.confirm.format(name=named),
+                verb=doing.name,
+                label=doing.label,
+                action=here,
+                back=back,
+                crumbs=_crumbs(project_id, connection, resource),
+            )
+        gone = False
         try:
             doing.perform(connection, item_id)
         except openstack.exceptions.HttpException as refused:
@@ -239,9 +263,13 @@ def act(project_id, kind, item_id, action):
             flask.flash(f"{doing.label} was refused: {_reason(refused)}", "error")
         else:
             flask.flash(doing.done.format(name=named), "done")
-    return flask.redirect(
-        flask.url_for("ui.item", project_id=project_id, kind=kind, item_id=item_id)
-    )
+            gone = doing.vanishes
+    if gone:
+        # There is no page for it any more.
+        return flask.redirect(
+            flask.url_for("ui.collection", project_id=project_id, kind=kind)
+        )
+    return flask.redirect(back)
 
 
 def _reason(refused):

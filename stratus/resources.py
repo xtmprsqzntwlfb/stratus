@@ -371,6 +371,13 @@ class Action(typing.NamedTuple):
     label: str  # what the button says
     perform: typing.Any  # connection, identifier -> None
     done: str  # what to say when it worked, given {name}
+    # Set on anything that cannot be undone, in the words to ask in. The
+    # CLI asks nothing, but a button is easier to hit by accident than a
+    # command is to type, so one page stands between them.
+    confirm: str = ""
+    # Whether the thing is gone afterwards, and so has no page to go back
+    # to.
+    vanishes: bool = False
 
 
 class Filter(typing.NamedTuple):
@@ -505,6 +512,19 @@ CATALOGUE = {
                         name, "SOFT"
                     ),
                     "Rebooting {name}.",
+                ),
+                Action(
+                    # force=False, as `server delete` sends unless told
+                    # --force.
+                    "delete",
+                    "Delete",
+                    lambda connection, name: connection.compute.delete_server(name),
+                    "Deleting {name}.",
+                    confirm=(
+                        "{name} will be deleted, along with anything on a disk "
+                        "that is not a volume. This cannot be undone."
+                    ),
+                    vanishes=True,
                 ),
             ),
             service="compute",

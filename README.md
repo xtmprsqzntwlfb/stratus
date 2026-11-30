@@ -119,9 +119,16 @@ empty ones as the CLI keeps them.
 ## Doing something
 
 A kind declares what the CLI can do to one of its things, and the show page
-grows a button for each. Servers have `start`, `stop` and `reboot`, which is
-`openstack server start|stop|reboot`, the reboot being the soft one the CLI
-sends unless told `--hard`.
+grows a button for each. Servers have `start`, `stop`, `reboot` and `delete`, which is
+`openstack server start|stop|reboot|delete`, the reboot being the soft one
+and the delete the unforced one that the CLI sends unless told otherwise.
+
+Anything that cannot be undone asks first, on a page of its own naming the
+thing and saying so. The CLI asks nothing, but a button is easier to hit by
+accident than a command is to type. The answer names the verb it is
+answering, so a confirmation of one thing is not a confirmation of another,
+and afterwards you land on the listing, there being no page left for what
+you deleted.
 
 Each one is a POST to `/projects/<id>/<kind>/<id>/<action>`, and like the
 CLI it looks the thing up before acting, so a name can be put in the message
