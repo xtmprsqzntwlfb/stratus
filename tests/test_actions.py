@@ -260,3 +260,83 @@ def test_the_button_is_on_the_page(client, cloud):
     for doing in SERVER_ACTIONS:
         assert f"/servers/{SERVER}/{doing.name}" in page
         assert f">{doing.label}<" in page
+
+
+class TestAMessageDoesNotLinger:
+    """A message about something done describes a cloud already moving on."""
+
+    def refresh_in(self, page):
+        found = re.search(
+            r'<meta http-equiv="refresh" content="(\d+)"', page
+        )
+        return int(found.group(1)) if found else None
+
+    def test_a_page_reporting_something_done_reloads_itself(self, client, cloud):
+        page = client.post(url("stop"), follow_redirects=True).get_data(as_text=True)
+        assert "flash done" in page
+        assert self.refresh_in(page) == 5
+
+    def test_the_delay_is_a_setting(self, app, client, cloud):
+        app.config["MESSAGE_SECONDS"] = 2
+        page = client.post(url("stop"), follow_redirects=True).get_data(as_text=True)
+        assert self.refresh_in(page) == 2
+
+    def test_the_reload_brings_back_a_page_with_no_message(self, client, cloud):
+        client.post(url("stop"))
+        first = client.get(f"/projects/{PROJECT}/servers/{SERVER}").get_data(
+            as_text=True
+        )
+        assert "flash done" in first
+        # What the browser fetches a few seconds later.
+        second = client.get(f"/projects/{PROJECT}/servers/{SERVER}").get_data(
+            as_text=True
+        )
+        assert "flash done" not in second
+        assert self.refresh_in(second) is None
+
+    def test_an_ordinary_page_does_not_reload(self, client, cloud):
+        page = client.get(f"/projects/{PROJECT}/servers").get_data(as_text=True)
+        assert self.refresh_in(page) is None
+
+    def test_a_refusal_stays_until_it_is_read(self, client, cloud):
+        """Reloading would clear something the reader has to act on."""
+        cloud.compute.stop_server.side_effect = (
+            openstack.exceptions.ConflictException("no", http_status=409)
+        )
+        page = client.post(url("stop"), follow_redirects=True).get_data(as_text=True)
+        assert "was refused" in page
+        assert self.refresh_in(page) is None
+
+    def test_a_bad_login_does_not_reload_the_form_away(self, client):
+        """It would throw away whatever had been typed into it."""
+        with mock.patch(
+            "keystoneauth1.identity.base.BaseIdentityPlugin.get_access",
+            side_effect=keystoneauth1.exceptions.Unauthorized(),
+        ):
+            page = client.post(
+                "/login",
+                data={
+                    "auth_url": "https://keystone.test/v3",
+                    "username": "demo",
+                    "password": "wrong",
+                    "user_domain_name": "Default",
+                },
+            ).get_data(as_text=True)
+        assert "rejected those credentials" in page
+        assert self.refresh_in(page) is None
+
+    def test_a_service_outage_notice_does_not_reload(self, client, cloud):
+        """It would retry a dead service every few seconds, forever."""
+        cloud.compute.servers.return_value = [
+            mock.MagicMock(
+                id="s-1", name="plum", status="ACTIVE", addresses={},
+                image=mock.MagicMock(id="img-1"),
+                flavor=mock.MagicMock(original_name="m1.nano", id="42"),
+            )
+        ]
+        cloud.image.get_image.side_effect = (
+            keystoneauth1.exceptions.ConnectFailure("refused")
+        )
+        page = client.get(f"/projects/{PROJECT}/servers").get_data(as_text=True)
+        assert "Shown without" in page
+        assert self.refresh_in(page) is None

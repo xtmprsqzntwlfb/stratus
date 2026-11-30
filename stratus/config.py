@@ -41,6 +41,11 @@ SESSION_COOKIE_SAMESITE = "Lax"
 # then. A cookie sent in clear is a session anyone on the path can take.
 SESSION_COOKIE_SECURE = True
 
+# How long a page reporting something done waits before reloading itself.
+# Long enough to read the message, short enough that the listing behind it
+# is not wrong for long. Nothing else on the page reloads.
+MESSAGE_SECONDS = 5
+
 # Where to keep sessions. Empty means in memory, which is private to one
 # process: correct for `flask run`, wrong the moment a second worker
 # exists, since a session would be found only by the worker that made it.

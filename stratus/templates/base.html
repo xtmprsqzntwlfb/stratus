@@ -1,3 +1,5 @@
+{% set messages = get_flashed_messages(with_categories=true) %}
+{% set settling = messages | selectattr("0", "equalto", "done") | list %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
@@ -5,6 +7,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}Stratus{% endblock %}</title>
   <link rel="stylesheet" href="{{ url_for('static', filename='stratus.css') }}">
+  {% if settling %}
+  {# Something was asked of the cloud and is still happening: a server
+     deleting, a server coming up. So the page is out of date the moment
+     it is drawn, and the message on it describes the past. One reload,
+     a few seconds on, shows what came of it and takes the message with
+     it, a flash being shown only once.
+
+     Only for messages that report something done. A refusal or a bad
+     password is there to be read and acted on, and reloading a login
+     form would throw away what had been typed into it. #}
+  <meta http-equiv="refresh" content="{{ config.MESSAGE_SECONDS }}">
+  {% endif %}
 </head>
 <body>
   <header>
@@ -18,7 +32,7 @@
     {% endif %}
   </header>
   <main>
-    {% for category, message in get_flashed_messages(with_categories=true) %}
+    {% for category, message in messages %}
       <p class="flash {{ category }}">{{ message }}</p>
     {% endfor %}
     {% if gaps %}

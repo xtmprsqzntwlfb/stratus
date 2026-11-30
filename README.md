@@ -134,6 +134,12 @@ Each one is a POST to `/projects/<id>/<kind>/<id>/<action>`, and like the
 CLI it looks the thing up before acting, so a name can be put in the message
 afterwards and an id that is not there is a 404 rather than a surprise.
 
+A page reporting something done reloads itself after a few seconds,
+`MESSAGE_SECONDS` of them. The cloud is still working when the page is
+drawn, so it is out of date immediately and the message describes the past;
+one reload shows what came of it and takes the message with it. Nothing
+else reloads, and a refusal does not: that is there to be read.
+
 A service refusing a verb is not a failure of this application. Starting a
 server that is already running comes back as a 409 with nova's own
 explanation, and that is what the page says, next to the thing, rather than
