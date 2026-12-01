@@ -171,19 +171,30 @@ class TestThePowerVerbs:
         assert client.post(url(verb)).headers["Location"] == "/login"
 
 
-class TestWhatHasNoActions:
-    @pytest.mark.parametrize(
-        "kind", [k for k, r in resources.CATALOGUE.items() if not r.actions]
-    )
-    def test_a_kind_without_them_offers_none(self, client, cloud, kind):
-        assert resources.CATALOGUE[kind].actions == ()
+# Every kind and a verb it does not declare. Each pair must be refused,
+# whichever kinds the registry grows.
+UNDECLARED = [
+    (kind, verb)
+    for kind, resource in resources.CATALOGUE.items()
+    for verb in ("start", "stop", "reboot", "delete", "destroy")
+    if resource.action(verb) is None
+]
 
-    @pytest.mark.parametrize(
-        "kind", [k for k, r in resources.CATALOGUE.items() if not r.actions]
-    )
-    def test_and_will_not_be_talked_into_one(self, client, cloud, kind):
-        assert client.post(url("stop", kind=kind, item="an-id")).status_code == 404
 
+class TestWhatIsNotOffered:
+    @pytest.mark.parametrize("kind, verb", UNDECLARED, ids=lambda v: str(v))
+    def test_a_verb_a_kind_does_not_have_is_not_found(
+        self, client, cloud, kind, verb
+    ):
+        """A volume has no power switch, however the URL is spelled."""
+        assert client.post(url(verb, kind=kind, item="an-id")).status_code == 404
+
+    def test_there_are_such_pairs_to_check(self):
+        """Guards the list above against quietly becoming empty."""
+        assert UNDECLARED
+
+
+class TestOtherWaysIn:
     def test_an_invented_verb_is_not_found(self, client, cloud):
         assert client.post(url("destroy")).status_code == 404
         cloud.compute.delete_server.assert_not_called()
@@ -340,3 +351,84 @@ class TestAMessageDoesNotLinger:
         page = client.get(f"/projects/{PROJECT}/servers").get_data(as_text=True)
         assert "Shown without" in page
         assert self.refresh_in(page) is None
+
+
+import operator  # noqa: E402
+
+DELETABLE = sorted(
+    kind for kind, r in resources.CATALOGUE.items() if r.action("delete")
+)
+
+
+def delete_call(kind):
+    """Which proxy call this kind's delete makes, per its declaration."""
+    probe = mock.MagicMock()
+    resources.CATALOGUE[kind].action("delete").perform(probe, "an-id")
+    return probe.mock_calls[0][0]
+
+
+def fetch_call(kind):
+    probe = mock.MagicMock()
+    resources.CATALOGUE[kind].fetch(probe, "an-id")
+    return probe.mock_calls[0][0]
+
+
+@pytest.fixture
+def any_cloud(client):
+    with client.session_transaction() as session:
+        session[auth.CLOUD] = LOGGED_IN
+    connection = mock.MagicMock()
+    connection.session.get_user_id.return_value = "a-user"
+    connection.session.auth.get_access.return_value.project_name = "admin"
+    thing = mock.MagicMock(is_public=True)
+    thing.id, thing.name = "an-id", "a-thing"
+    thing.to_dict.return_value = {"id": "an-id", "name": "a-thing"}
+    for kind in resources.CATALOGUE:
+        operator.attrgetter(fetch_call(kind))(connection).return_value = thing
+        operator.attrgetter(delete_call(kind))(connection).return_value = None
+    with mock.patch("stratus.auth.connection", return_value=connection):
+        yield connection
+
+
+@pytest.mark.parametrize("kind", DELETABLE)
+class TestEveryKindDeletesAlike:
+    """`openstack <kind> delete` exists for all of these, and so does this."""
+
+    def test_it_asks_first(self, client, any_cloud, kind):
+        response = client.post(url("delete", kind=kind, item="an-id"))
+        assert response.status_code == 200
+        assert "cannot be undone" in response.get_data(as_text=True)
+        operator.attrgetter(delete_call(kind))(any_cloud).assert_not_called()
+
+    def test_the_question_names_the_thing(self, client, any_cloud, kind):
+        page = client.post(url("delete", kind=kind, item="an-id")).get_data(
+            as_text=True
+        )
+        assert "a-thing" in page
+
+    def test_answering_deletes_it(self, client, any_cloud, kind):
+        client.post(
+            url("delete", kind=kind, item="an-id"), data={"confirmed": "delete"}
+        )
+        operator.attrgetter(delete_call(kind))(any_cloud).assert_called_once_with(
+            "an-id"
+        )
+
+    def test_afterwards_you_land_on_the_listing(self, client, any_cloud, kind):
+        response = client.post(
+            url("delete", kind=kind, item="an-id"), data={"confirmed": "delete"}
+        )
+        assert response.headers["Location"] == f"/projects/{PROJECT}/{kind}"
+
+    def test_the_button_is_on_the_page(self, client, any_cloud, kind):
+        page = client.get(f"/projects/{PROJECT}/{kind}/an-id").get_data(as_text=True)
+        assert f"/{kind}/an-id/delete" in page
+
+    def test_it_needs_a_token_like_everything_else(self, client, any_cloud, kind):
+        response = client.post(
+            url("delete", kind=kind, item="an-id"),
+            data={"confirmed": "delete"},
+            csrf_token=False,
+        )
+        assert response.status_code == 400
+        operator.attrgetter(delete_call(kind))(any_cloud).assert_not_called()

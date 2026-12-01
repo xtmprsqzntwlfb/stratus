@@ -123,6 +123,10 @@ grows a button for each. Servers have `start`, `stop`, `reboot` and `delete`, wh
 `openstack server start|stop|reboot|delete`, the reboot being the soft one
 and the delete the unforced one that the CLI sends unless told otherwise.
 
+Every other kind has `delete`, which is all the CLI has for them beyond
+creating and setting. Each sends the plain call: the CLI's `--force`,
+`--cascade` and the rest stay off unless asked for, and nothing here asks.
+
 Anything that cannot be undone asks first, on a page of its own naming the
 thing and saying so. The CLI asks nothing, but a button is easier to hit by
 accident than a command is to type. The answer names the verb it is

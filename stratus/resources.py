@@ -483,6 +483,22 @@ class Resource(typing.NamedTuple):
     def ordered(self, items):
         return sorted(items, key=self.sort) if self.sort else items
 
+def deletion(remove, caution):
+    """`openstack <kind> delete`, which every one of these kinds has.
+
+    All four services take the plain call: the CLI's --force, --cascade
+    and the rest are off unless asked for, and nothing here asks.
+    """
+    return Action(
+        "delete",
+        "Delete",
+        remove,
+        "Deleting {name}.",
+        confirm=caution + " This cannot be undone.",
+        vanishes=True,
+    )
+
+
 CATALOGUE = {
     resource.slug: resource
     for resource in (
@@ -513,18 +529,10 @@ CATALOGUE = {
                     ),
                     "Rebooting {name}.",
                 ),
-                Action(
-                    # force=False, as `server delete` sends unless told
-                    # --force.
-                    "delete",
-                    "Delete",
+                deletion(
                     lambda connection, name: connection.compute.delete_server(name),
-                    "Deleting {name}.",
-                    confirm=(
-                        "{name} will be deleted, along with anything on a disk "
-                        "that is not a volume. This cannot be undone."
-                    ),
-                    vanishes=True,
+                    "{name} will be deleted, along with anything on a disk "
+                    "that is not a volume.",
                 ),
             ),
             service="compute",
@@ -538,6 +546,12 @@ CATALOGUE = {
         ),
         Resource(
             slug="images",
+            actions=(
+                deletion(
+                    lambda connection, name: connection.image.delete_image(name),
+                    "{name} will be deleted. Servers already built from it keep running, but nothing new can be built from it.",
+                ),
+            ),
             filters=(Filter("name", "Name"), Filter("status", "Status")),
             service="image",
             heading="Images",
@@ -554,6 +568,12 @@ CATALOGUE = {
         ),
         Resource(
             slug="networks",
+            actions=(
+                deletion(
+                    lambda connection, name: connection.network.delete_network(name),
+                    "{name} will be deleted, and so will anything still attached to it be left without it.",
+                ),
+            ),
             filters=(Filter("name", "Name"), Filter("status", "Status")),
             service="network",
             heading="Networks",
@@ -569,6 +589,12 @@ CATALOGUE = {
         ),
         Resource(
             slug="flavors",
+            actions=(
+                deletion(
+                    lambda connection, name: connection.compute.delete_flavor(name),
+                    "{name} will be deleted. Servers already using it keep running, but nothing new can be built with it.",
+                ),
+            ),
             service="compute",
             heading="Flavors",
             # is_public=True is what the CLI asks for unless told --all or
@@ -589,6 +615,12 @@ CATALOGUE = {
         ),
         Resource(
             slug="volumes",
+            actions=(
+                deletion(
+                    lambda connection, name: connection.block_storage.delete_volume(name),
+                    "{name} will be deleted, and the data on it with it.",
+                ),
+            ),
             filters=(Filter("name", "Name"), Filter("status", "Status")),
             all_projects=True,
             service="block-storage",
