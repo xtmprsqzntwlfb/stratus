@@ -380,6 +380,21 @@ class Action(typing.NamedTuple):
     vanishes: bool = False
 
 
+class Entry(typing.NamedTuple):
+    """One thing a form asks for in order to make something.
+
+    The name is both the field in the form and the keyword the SDK takes,
+    because every create in openstacksdk is **attrs and there is no
+    translation worth inventing between the two.
+    """
+
+    name: str
+    label: str
+    kind: str = "text"  # text, or number
+    required: bool = False
+    hint: str = ""
+
+
 class Filter(typing.NamedTuple):
     """One way a listing may be narrowed, as the CLI narrows it."""
 
@@ -405,6 +420,10 @@ class Resource(typing.NamedTuple):
     all_projects: bool = False
     # What may be done to one, beyond looking at it.
     actions: tuple = ()
+    # What the form asks for, empty where the CLI cannot create one.
+    form: tuple = ()
+    # connection, **attrs -> the new thing
+    create: typing.Any = None
     # A second call the listing would like but can do without: names for
     # the ids the primary call returned, mostly. Whatever it gives back
     # is handed to `columns`. It is allowed to fail, and when it does the
@@ -458,6 +477,10 @@ class Resource(typing.NamedTuple):
         if callable(self.columns):
             return self.columns(extras, dict(query))
         return self.columns
+
+    @property
+    def creatable(self):
+        return bool(self.form and self.create)
 
     def action(self, name):
         for doing in self.actions:
@@ -568,6 +591,11 @@ CATALOGUE = {
         ),
         Resource(
             slug="networks",
+            form=(
+                Entry("name", "Name", required=True),
+                Entry("description", "Description"),
+            ),
+            create=lambda connection, **attrs: connection.network.create_network(**attrs),
             actions=(
                 deletion(
                     lambda connection, name: connection.network.delete_network(name),
@@ -615,6 +643,12 @@ CATALOGUE = {
         ),
         Resource(
             slug="volumes",
+            form=(
+                Entry("name", "Name", required=True),
+                Entry("size", "Size in GB", kind="number", required=True),
+                Entry("description", "Description"),
+            ),
+            create=lambda connection, **attrs: connection.block_storage.create_volume(**attrs),
             actions=(
                 deletion(
                     lambda connection, name: connection.block_storage.delete_volume(name),

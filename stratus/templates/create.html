@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}{{ heading }} &mdash; Stratus{% endblock %}
+
+{% block content %}
+{% include "crumbs.html" %}
+<h1>{{ heading }}</h1>
+
+{% if wrong %}
+<p class="flash error">{{ wrong }}</p>
+{% endif %}
+
+<form class="login" method="post">
+  {% include "csrf.html" %}
+  {% for entry in resource.form %}
+  <label for="new-{{ entry.name }}">
+    {{ entry.label }}{% if not entry.required %} <span class="why">optional</span>{% endif %}
+  </label>
+  <input id="new-{{ entry.name }}"
+         name="{{ entry.name }}"
+         type="{{ 'number' if entry.kind == 'number' else 'text' }}"
+         placeholder="{{ entry.hint }}"
+         value="{{ values.get(entry.name, '') }}"
+         {% if entry.required %}required{% endif %}>
+  {% endfor %}
+  <button type="submit">Create</button>
+</form>
+{% endblock %}

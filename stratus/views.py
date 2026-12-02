@@ -204,6 +204,7 @@ def collection(project_id, kind):
             rows=rows,
             empty=resource.empty,
             resource=resource,
+            creatable=resource.creatable,
             project_id=project_id,
             kind=kind,
             given=flask.request.args,
@@ -214,6 +215,86 @@ def collection(project_id, kind):
 # that is already running, rebooting one that is building. The CLI prints
 # the reason and stops; a 500 would be a lie about whose fault it is.
 REFUSALS = (400, 409)
+
+
+@bp.route("/projects/<project_id>/<kind>/create", methods=["GET", "POST"])
+@auth.login_required
+def create(project_id, kind):
+    """`openstack <kind> create`.
+
+    A static `create` beats the `<item_id>` rule whichever order the two
+    are declared in, so this shadows nothing, short of a thing whose id
+    is the word create, which no service hands out.
+    """
+    resource = _kind(kind)
+    if not resource.creatable:
+        flask.abort(404)
+    with errors.scoped(project_id) as connection:
+        errors.about(resource.label)
+        typed, wrong = {}, None
+        if flask.request.method == "POST":
+            typed, attrs, wrong = _filled_in(resource)
+            if wrong is None:
+                try:
+                    made = resource.create(connection, **attrs)
+                except openstack.exceptions.HttpException as refused:
+                    if refused.status_code not in REFUSALS:
+                        raise
+                    wrong = _reason(refused)
+                else:
+                    flask.flash(f"Creating {made.name or made.id}.", "done")
+                    return flask.redirect(
+                        flask.url_for(
+                            "ui.item",
+                            project_id=project_id,
+                            kind=kind,
+                            item_id=made.id,
+                        )
+                    )
+        return flask.render_template(
+            "create.html",
+            heading=f"New {resource.heading.lower().rstrip('s')}",
+            resource=resource,
+            values=typed,
+            wrong=wrong,
+            crumbs=_crumbs(project_id, connection, resource),
+            project_id=project_id,
+            kind=kind,
+        )
+
+
+def _filled_in(resource):
+    """What the form said, what to send, and the first thing wrong.
+
+    Checked here rather than left to the service, because a blank
+    required field is a question for the person at the form, and a round
+    trip to be told so is a round trip wasted.
+
+    Every field is read even once something is wrong, so that what comes
+    back has everything that was typed in it. Stopping at the first
+    complaint would make the reader fill the form in twice.
+    """
+    shown, attrs, wrong = {}, {}, None
+
+    def complain(about):
+        nonlocal wrong
+        wrong = wrong or about
+
+    for entry in resource.form:
+        given = (flask.request.form.get(entry.name) or "").strip()
+        shown[entry.name] = given
+        if not given:
+            if entry.required:
+                complain(f"{entry.label} is needed.")
+            continue
+        if entry.kind == "number":
+            if not given.isdigit() or int(given) < 1:
+                complain(f"{entry.label} has to be a whole number above zero.")
+                continue
+            attrs[entry.name] = int(given)
+        else:
+            attrs[entry.name] = given
+    return shown, attrs, wrong
 
 
 @bp.route("/projects/<project_id>/<kind>/<item_id>/<action>", methods=["POST"])

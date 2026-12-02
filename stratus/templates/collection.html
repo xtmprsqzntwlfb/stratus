@@ -4,6 +4,12 @@
 {% block content %}
 {% include "crumbs.html" %}
 <h1>{{ heading }}</h1>
+
+{% if creatable %}
+<p class="actions">
+  <a href="{{ url_for('ui.create', project_id=project_id, kind=kind) }}">New</a>
+</p>
+{% endif %}
 {% include "filters.html" with context %}
 {% include "listing.html" with context %}
 {% endblock %}

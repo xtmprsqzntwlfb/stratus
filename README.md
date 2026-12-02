@@ -149,7 +149,19 @@ server that is already running comes back as a 409 with nova's own
 explanation, and that is what the page says, next to the thing, rather than
 an error page.
 
-### Forms
+### Creating one
+
+Kinds that the CLI can create declare the form for it, and the listing
+grows a Create link. Networks and volumes have one so far; servers want
+pickers for image, flavor and network and come next.
+
+A field the form already knows is wrong does not trouble the cloud: a
+blank that is needed, or a size that is not a whole number, comes straight
+back. Everything typed comes back with it, including the parts that were
+fine, so nothing has to be entered twice. A service refusing the request
+lands on the same form, in the service's own words.
+
+### Proving a form came from here
 
 Every POST carries a token the session knows, checked before anything runs.
 A browser attaches its cookies to whatever request it makes, including one
