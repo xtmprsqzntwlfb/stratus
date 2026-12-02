@@ -381,7 +381,7 @@ class Action(typing.NamedTuple):
 
 
 class Entry(typing.NamedTuple):
-    """One thing a form asks for in order to make something.
+    """One thing a form asks for in order to create something.
 
     The name is both the field in the form and the keyword the SDK takes,
     because every create in openstacksdk is **attrs and there is no
@@ -390,7 +390,7 @@ class Entry(typing.NamedTuple):
 
     name: str
     label: str
-    kind: str = "text"  # text, or number
+    kind: str = "text"  # text or number
     required: bool = False
     hint: str = ""
 

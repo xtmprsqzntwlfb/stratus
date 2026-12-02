@@ -7,7 +7,7 @@
 
 {% if creatable %}
 <p class="actions">
-  <a href="{{ url_for('ui.create', project_id=project_id, kind=kind) }}">New</a>
+  <a href="{{ url_for('ui.create', project_id=project_id, kind=kind) }}">Create</a>
 </p>
 {% endif %}
 {% include "filters.html" with context %}
