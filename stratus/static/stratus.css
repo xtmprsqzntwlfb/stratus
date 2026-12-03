@@ -160,3 +160,12 @@ dd { font-family: ui-monospace, monospace; font-size: 0.9em; }
 
 .dangerous { border-color: crimson; }
 .actions .clear { align-self: center; color: var(--dim); font-size: 0.85rem; }
+
+.login select {
+  font: inherit;
+  padding: 0.4rem 0.5rem;
+  border: 1px solid var(--rule);
+  border-radius: 3px;
+  background: var(--bg);
+  color: inherit;
+}

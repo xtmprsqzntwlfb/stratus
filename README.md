@@ -152,8 +152,14 @@ an error page.
 ### Creating one
 
 Kinds that the CLI can create declare the form for it, and the listing
-grows a Create link. Networks and volumes have one so far; servers want
-pickers for image, flavor and network and come next.
+grows a Create link. Networks, volumes and servers have one.
+
+A field whose answer is an id is a picker, filled from the cloud, because
+not having to know a UUID by heart is most of what a form is for. What
+comes back is checked against what was offered rather than passed along: a
+select is only a suggestion, and the form returns whatever it was edited to
+say. A picker whose service will not answer comes back empty with a notice,
+like any other lookup, rather than taking the page down.
 
 A field the form already knows is wrong does not trouble the cloud: a
 blank that is needed, or a size that is not a whole number, comes straight

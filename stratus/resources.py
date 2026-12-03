@@ -390,9 +390,14 @@ class Entry(typing.NamedTuple):
 
     name: str
     label: str
-    kind: str = "text"  # text or number
+    kind: str = "text"  # text, number, or choose
     required: bool = False
     hint: str = ""
+    # For a choose: connection -> [(value, label)]. The point of a form
+    # over a command line is not having to know an id by heart.
+    options: typing.Any = None
+    # What the service wants, where that is not simply what was chosen.
+    shape: typing.Any = None
 
 
 class Filter(typing.NamedTuple):
@@ -506,6 +511,23 @@ class Resource(typing.NamedTuple):
     def ordered(self, items):
         return sorted(items, key=self.sort) if self.sort else items
 
+def flavors_to_choose(connection):
+    """`openstack flavor list`, as a picker. Public ones, as the CLI asks."""
+    return [(f.id, f.name) for f in connection.compute.flavors(is_public=True)]
+
+
+def images_to_choose(connection):
+    """`openstack image list`, as a picker, in the order that prints."""
+    return sorted(
+        ((i.id, i.name) for i in connection.image.images()),
+        key=lambda pair: str(pair[1]),
+    )
+
+
+def networks_to_choose(connection):
+    return [(n.id, n.name) for n in connection.network.networks()]
+
+
 def deletion(remove, caution):
     """`openstack <kind> delete`, which every one of these kinds has.
 
@@ -527,6 +549,36 @@ CATALOGUE = {
     for resource in (
         Resource(
             slug="servers",
+            form=(
+                Entry("name", "Name", required=True),
+                Entry(
+                    "flavor_id",
+                    "Flavor",
+                    kind="choose",
+                    required=True,
+                    options=flavors_to_choose,
+                ),
+                Entry(
+                    # The CLI will take a volume instead, with
+                    # --boot-from-volume. This asks for an image.
+                    "image_id",
+                    "Image",
+                    kind="choose",
+                    required=True,
+                    options=images_to_choose,
+                ),
+                Entry(
+                    "networks",
+                    "Network",
+                    kind="choose",
+                    options=networks_to_choose,
+                    # Nova wants a list of attachments, not an id.
+                    shape=lambda chosen: [{"uuid": chosen}],
+                ),
+            ),
+            create=lambda connection, **attrs: connection.compute.create_server(
+                **attrs
+            ),
             filters=(Filter("name", "Name"), Filter("status", "Status")),
             all_projects=True,
             actions=(

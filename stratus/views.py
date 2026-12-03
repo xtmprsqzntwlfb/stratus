@@ -231,9 +231,10 @@ def create(project_id, kind):
         flask.abort(404)
     with errors.scoped(project_id) as connection:
         errors.about(resource.label)
+        offered = _choices(resource, connection)
         typed, wrong = {}, None
         if flask.request.method == "POST":
-            typed, attrs, wrong = _filled_in(resource)
+            typed, attrs, wrong = _filled_in(resource, offered)
             if wrong is None:
                 try:
                     made = resource.create(connection, **attrs)
@@ -256,6 +257,7 @@ def create(project_id, kind):
             heading=f"New {resource.heading.lower().rstrip('s')}",
             resource=resource,
             values=typed,
+            offered=offered,
             wrong=wrong,
             crumbs=_crumbs(project_id, connection, resource),
             project_id=project_id,
@@ -263,7 +265,25 @@ def create(project_id, kind):
         )
 
 
-def _filled_in(resource):
+def _choices(resource, connection):
+    """What each picker can offer, asked of the cloud.
+
+    Forgiven when a service will not answer, like any other enrichment:
+    an empty picker and a notice saying why beats a page that will not
+    draw. A required field left empty then says so in the ordinary way.
+    """
+    return {
+        entry.name: errors.optionally(
+            lambda chooser=entry: list(chooser.options(connection)),
+            [],
+            about=f"the {entry.label.lower()} list",
+        )
+        for entry in resource.form
+        if entry.kind == "choose"
+    }
+
+
+def _filled_in(resource, offered):
     """What the form said, what to send, and the first thing wrong.
 
     Checked here rather than left to the service, because a blank
@@ -292,8 +312,16 @@ def _filled_in(resource):
                 complain(f"{entry.label} has to be a whole number above zero.")
                 continue
             attrs[entry.name] = int(given)
+        elif entry.kind == "choose":
+            # Checked against what was offered rather than passed along,
+            # because a select is only a suggestion: the form comes back
+            # saying whatever it was edited to say.
+            if given not in {value for value, _ in offered.get(entry.name, ())}:
+                complain(f"{entry.label} is not one of the choices.")
+                continue
+            attrs[entry.name] = entry.shape(given) if entry.shape else given
         else:
-            attrs[entry.name] = given
+            attrs[entry.name] = entry.shape(given) if entry.shape else given
     return shown, attrs, wrong
 
 

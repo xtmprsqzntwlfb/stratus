@@ -15,12 +15,24 @@
   <label for="new-{{ entry.name }}">
     {{ entry.label }}{% if not entry.required %} <span class="why">optional</span>{% endif %}
   </label>
+  {% if entry.kind == "choose" %}
+  <select id="new-{{ entry.name }}"
+          name="{{ entry.name }}"
+          {% if entry.required %}required{% endif %}>
+    <option value="">{{ "" if entry.required else "none" }}</option>
+    {% for value, label in offered.get(entry.name, []) %}
+    <option value="{{ value }}"
+            {% if values.get(entry.name) == value %}selected{% endif %}>{{ label }}</option>
+    {% endfor %}
+  </select>
+  {% else %}
   <input id="new-{{ entry.name }}"
          name="{{ entry.name }}"
          type="{{ 'number' if entry.kind == 'number' else 'text' }}"
          placeholder="{{ entry.hint }}"
          value="{{ values.get(entry.name, '') }}"
          {% if entry.required %}required{% endif %}>
+  {% endif %}
   {% endfor %}
   <button type="submit">Create</button>
 </form>
