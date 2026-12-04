@@ -231,10 +231,10 @@ def create(project_id, kind):
         flask.abort(404)
     with errors.scoped(project_id) as connection:
         errors.about(resource.label)
-        offered = _choices(resource, connection)
+        offered = _choices(resource.create_form, connection)
         typed, wrong = {}, None
         if flask.request.method == "POST":
-            typed, attrs, wrong = _filled_in(resource, offered)
+            typed, attrs, wrong = _filled_in(resource.create_form, offered)
             if wrong is None:
                 try:
                     made = resource.create(connection, **attrs)
@@ -253,9 +253,11 @@ def create(project_id, kind):
                         )
                     )
         return flask.render_template(
-            "create.html",
+            "form.html",
             heading=f"New {resource.heading.lower().rstrip('s')}",
-            resource=resource,
+            entries=resource.create_form,
+            label="Create",
+            action=flask.url_for("ui.create", project_id=project_id, kind=kind),
             values=typed,
             offered=offered,
             wrong=wrong,
@@ -265,7 +267,7 @@ def create(project_id, kind):
         )
 
 
-def _choices(resource, connection):
+def _choices(entries, connection):
     """What each picker can offer, asked of the cloud.
 
     Forgiven when a service will not answer, like any other enrichment:
@@ -278,12 +280,12 @@ def _choices(resource, connection):
             [],
             about=f"the {entry.label.lower()} list",
         )
-        for entry in resource.form
+        for entry in entries
         if entry.kind == "choose"
     }
 
 
-def _filled_in(resource, offered):
+def _filled_in(entries, offered, keep_blanks=False):
     """What the form said, what to send, and the first thing wrong.
 
     Checked here rather than left to the service, because a blank
@@ -300,12 +302,17 @@ def _filled_in(resource, offered):
         nonlocal wrong
         wrong = wrong or about
 
-    for entry in resource.form:
+    for entry in entries:
         given = (flask.request.form.get(entry.name) or "").strip()
         shown[entry.name] = given
         if not given:
             if entry.required:
                 complain(f"{entry.label} is needed.")
+            elif keep_blanks:
+                # Emptying a box on a set form means clear it, which is
+                # a thing to send. On a create form it means leave it
+                # out and let the service choose.
+                attrs[entry.name] = ""
             continue
         if entry.kind == "number":
             if not given.isdigit() or int(given) < 1:
@@ -323,6 +330,71 @@ def _filled_in(resource, offered):
         else:
             attrs[entry.name] = entry.shape(given) if entry.shape else given
     return shown, attrs, wrong
+
+
+@bp.route("/projects/<project_id>/<kind>/<item_id>/update", methods=["GET", "POST"])
+@auth.login_required
+def update(project_id, kind, item_id):
+    """`openstack <kind> set`, which openstacksdk calls update_<kind>.
+
+    The one place the word here follows the SDK rather than the CLI:
+    `set` reads badly on a button and as an attribute. A static
+    `update` beats the `<action>` rule for POST as well as GET, so
+    pressing Stop still stops.
+    """
+    resource = _kind(kind)
+    if not resource.updatable:
+        flask.abort(404)
+    with errors.scoped(project_id) as connection:
+        errors.about(resource.label)
+        found = resource.fetch(connection, item_id)
+        offered = _choices(resource.update_form, connection)
+        typed, wrong = _as_it_stands(resource.update_form, found), None
+        if flask.request.method == "POST":
+            typed, attrs, wrong = _filled_in(
+                resource.update_form, offered, keep_blanks=True
+            )
+            if wrong is None:
+                try:
+                    resource.update(connection, item_id, **attrs)
+                except openstack.exceptions.HttpException as refused:
+                    if refused.status_code not in REFUSALS:
+                        raise
+                    wrong = _reason(refused)
+                else:
+                    flask.flash(f"Updating {found.name or item_id}.", "done")
+                    return flask.redirect(
+                        flask.url_for(
+                            "ui.item",
+                            project_id=project_id,
+                            kind=kind,
+                            item_id=item_id,
+                        )
+                    )
+        return flask.render_template(
+            "form.html",
+            heading=f"Update {found.name or item_id}",
+            entries=resource.update_form,
+            label="Update",
+            action=flask.url_for(
+                "ui.update", project_id=project_id, kind=kind, item_id=item_id
+            ),
+            values=typed,
+            offered=offered,
+            wrong=wrong,
+            crumbs=_crumbs(project_id, connection, resource),
+            project_id=project_id,
+            kind=kind,
+        )
+
+
+def _as_it_stands(entries, thing):
+    """What the form shows before anybody touches it: how things are."""
+    return {
+        entry.name: "" if getattr(thing, entry.name, None) is None
+        else str(getattr(thing, entry.name))
+        for entry in entries
+    }
 
 
 @bp.route("/projects/<project_id>/<kind>/<item_id>/<action>", methods=["POST"])
@@ -401,6 +473,7 @@ def item(project_id, kind, item_id):
             crumbs=_crumbs(project_id, connection, resource),
             fields=resource.details(connection, found),
             actions=resource.actions,
+            updatable=resource.updatable,
             project_id=project_id,
             kind=kind,
             item_id=found.id,

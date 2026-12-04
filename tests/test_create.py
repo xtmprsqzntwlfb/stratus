@@ -42,7 +42,7 @@ CHOICES = {
 def enough_for(kind):
     """A form filled in just enough to be accepted."""
     filled = {}
-    for entry in resources.CATALOGUE[kind].form:
+    for entry in resources.CATALOGUE[kind].create_form:
         if not entry.required:
             continue
         if entry.kind == "choose":
@@ -115,7 +115,7 @@ class TestWhichKindsOfferIt:
 class TestTheForm:
     def test_it_asks_for_what_the_cli_asks_for(self, client, cloud, kind):
         page = client.get(form_at(kind)).get_data(as_text=True)
-        for entry in resources.CATALOGUE[kind].form:
+        for entry in resources.CATALOGUE[kind].create_form:
             assert f'name="{entry.name}"' in page
 
     def test_it_needs_a_token(self, client, cloud, kind):
@@ -153,7 +153,7 @@ class TestTheForm:
 
     def test_an_empty_optional_field_is_not_sent(self, client, cloud, kind):
         client.post(form_at(kind), data=enough_for(kind))
-        for entry in resources.CATALOGUE[kind].form:
+        for entry in resources.CATALOGUE[kind].create_form:
             if not entry.required:
                 assert entry.name not in sent(cloud, kind)
 

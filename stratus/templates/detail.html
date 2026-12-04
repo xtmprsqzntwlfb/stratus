@@ -5,8 +5,12 @@
 {% include "crumbs.html" %}
 <h1>{{ heading }}</h1>
 
-{% if actions %}
+{% if actions or updatable %}
 <div class="actions">
+  {% if updatable %}
+  <a class="button" href="{{ url_for('ui.update', project_id=project_id,
+                                     kind=kind, item_id=item_id) }}">Update</a>
+  {% endif %}
   {% for doing in actions %}
   <form method="post"
         action="{{ url_for('ui.act', project_id=project_id, kind=kind,

@@ -425,10 +425,14 @@ class Resource(typing.NamedTuple):
     all_projects: bool = False
     # What may be done to one, beyond looking at it.
     actions: tuple = ()
-    # What the form asks for, empty where the CLI cannot create one.
-    form: tuple = ()
+    # What the create form asks for, empty where the CLI cannot make one.
+    create_form: tuple = ()
     # connection, **attrs -> the new thing
     create: typing.Any = None
+    # What `openstack <kind> set` may update, and how to send it.
+    update_form: tuple = ()
+    # connection, identifier, **attrs -> the updated thing
+    update: typing.Any = None
     # A second call the listing would like but can do without: names for
     # the ids the primary call returned, mostly. Whatever it gives back
     # is handed to `columns`. It is allowed to fail, and when it does the
@@ -485,7 +489,11 @@ class Resource(typing.NamedTuple):
 
     @property
     def creatable(self):
-        return bool(self.form and self.create)
+        return bool(self.create_form and self.create)
+
+    @property
+    def updatable(self):
+        return bool(self.update_form and self.update)
 
     def action(self, name):
         for doing in self.actions:
@@ -549,7 +557,12 @@ CATALOGUE = {
     for resource in (
         Resource(
             slug="servers",
-            form=(
+            update_form=(
+                Entry("name", "Name", required=True),
+                Entry("description", "Description"),
+            ),
+            update=lambda connection, identifier, **attrs: connection.compute.update_server(identifier, **attrs),
+            create_form=(
                 Entry("name", "Name", required=True),
                 Entry(
                     "flavor_id",
@@ -621,6 +634,8 @@ CATALOGUE = {
         ),
         Resource(
             slug="images",
+            update_form=(Entry("name", "Name", required=True),),
+            update=lambda connection, identifier, **attrs: connection.image.update_image(identifier, **attrs),
             actions=(
                 deletion(
                     lambda connection, name: connection.image.delete_image(name),
@@ -643,7 +658,12 @@ CATALOGUE = {
         ),
         Resource(
             slug="networks",
-            form=(
+            update_form=(
+                Entry("name", "Name", required=True),
+                Entry("description", "Description"),
+            ),
+            update=lambda connection, identifier, **attrs: connection.network.update_network(identifier, **attrs),
+            create_form=(
                 Entry("name", "Name", required=True),
                 Entry("description", "Description"),
             ),
@@ -669,6 +689,8 @@ CATALOGUE = {
         ),
         Resource(
             slug="flavors",
+            update_form=(Entry("description", "Description"),),
+            update=lambda connection, identifier, **attrs: connection.compute.update_flavor(identifier, **attrs),
             actions=(
                 deletion(
                     lambda connection, name: connection.compute.delete_flavor(name),
@@ -695,7 +717,12 @@ CATALOGUE = {
         ),
         Resource(
             slug="volumes",
-            form=(
+            update_form=(
+                Entry("name", "Name", required=True),
+                Entry("description", "Description"),
+            ),
+            update=lambda connection, identifier, **attrs: connection.block_storage.update_volume(identifier, **attrs),
+            create_form=(
                 Entry("name", "Name", required=True),
                 Entry("size", "Size in GB", kind="number", required=True),
                 Entry("description", "Description"),

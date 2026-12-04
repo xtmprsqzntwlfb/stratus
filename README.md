@@ -167,6 +167,20 @@ back. Everything typed comes back with it, including the parts that were
 fine, so nothing has to be entered twice. A service refusing the request
 lands on the same form, in the service's own words.
 
+### Updating one
+
+`openstack <kind> set`, which the SDK calls `update_<kind>`, is the same
+form the other way round: it opens
+showing how things already are, and saves through the SDK's `update_*`,
+which takes the same attributes as a create. Each kind declares what it
+lets you update, which is what its own `set --help` lists: a name and a
+description for most, a name alone for an image, a description alone for
+a flavor.
+
+A box emptied here means unset it, and goes as an empty value. The same
+box emptied on a create form means leave it out and let the service
+decide. The two forms share everything else.
+
 ### Proving a form came from here
 
 Every POST carries a token the session knows, checked before anything runs.
