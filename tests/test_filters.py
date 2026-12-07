@@ -69,11 +69,19 @@ class TestWhatReachesTheCloud:
         """Otherwise an address bar hands keywords straight to the SDK."""
         client.get(
             f"/projects/{PROJECT}/{kind}"
-            "?all_tenants=1&deleted=1&limit=99999&sort_key=id&nonsense=x"
+            "?all_tenants=1&deleted=1&sort_key=id&nonsense=x"
         )
         sent = query_sent(cloud, kind)
-        for uninvited in ("all_tenants", "deleted", "limit", "sort_key", "nonsense"):
+        for uninvited in ("all_tenants", "deleted", "sort_key", "nonsense"):
             assert uninvited not in sent
+
+    @pytest.mark.parametrize("kind", sorted(resources.CATALOGUE))
+    def test_a_limit_in_the_url_does_not_become_the_limit(
+        self, client, cloud, kind
+    ):
+        """Paging sets its own; an address bar does not get to set it."""
+        client.get(f"/projects/{PROJECT}/{kind}?limit=99999")
+        assert query_sent(cloud, kind)["limit"] != 99999
 
     @pytest.mark.parametrize("kind", sorted(resources.CATALOGUE))
     def test_an_empty_filter_is_not_a_filter(self, client, cloud, kind):
@@ -102,7 +110,8 @@ class TestWhatReachesTheCloud:
         """`flavor list` has neither --name nor --status."""
         client.get(f"/projects/{PROJECT}/flavors?name=m1.nano&status=x")
         sent = query_sent(cloud, "flavors")
-        assert sent == {"is_public": True}
+        narrowing = set(sent) - {"limit", "paginated", "marker"}
+        assert narrowing == {"is_public"}
 
 
 class TestTheExtraColumn:

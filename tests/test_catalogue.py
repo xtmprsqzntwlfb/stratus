@@ -172,7 +172,8 @@ class TestFlavors:
         """What the CLI asks for unless told --all or --private."""
         cloud.compute.flavors.return_value = [a_flavor("m1.nano")]
         client.get(f"/projects/{PROJECT}/flavors")
-        cloud.compute.flavors.assert_called_once_with(is_public=True)
+        asked = cloud.compute.flavors.call_args.kwargs
+        assert asked["is_public"] is True
 
     def test_the_sdk_copy_of_the_name_is_left_out(self, cloud):
         flavor = mock.MagicMock(is_public=True)

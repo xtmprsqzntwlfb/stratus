@@ -187,7 +187,7 @@ def collection(project_id, kind):
         # Scoping is behind us, so the service in question is now its own.
         errors.about(resource.label)
         query = resource.query_from(flask.request.args)
-        found = resource.ordered(list(resource.index(connection, **query)))
+        found, onward = _one_page(resource, connection, query)
         columns = resource.columns_for(resource.extras(connection, found), query)
         rows = fields.rows_of(
             found,
@@ -208,7 +208,50 @@ def collection(project_id, kind):
             project_id=project_id,
             kind=kind,
             given=flask.request.args,
+            onward=onward,
+            started=bool(flask.request.args.get("marker")),
+            here=flask.url_for("ui.collection", project_id=project_id, kind=kind),
         )
+
+
+def _one_page(resource, connection, query):
+    """One page of a listing, and where the next one starts.
+
+    openstacksdk walks every page of its own accord, which for a cloud
+    of any size means fetching the lot to draw fifty rows. Asking for a
+    limit means also telling it to stop doing that.
+
+    One more row than the page is asked for: if it arrives, there is a
+    next page, and the spare is dropped rather than shown. That beats
+    asking the service how many there are in total, which most of them
+    will not say.
+    """
+    size = flask.current_app.config["PAGE_SIZE"]
+    if not size:
+        return resource.ordered(list(resource.index(connection, **query))), None
+
+    asked = dict(query, limit=size + 1, paginated=False)
+    marker = flask.request.args.get("marker")
+    if marker:
+        asked["marker"] = marker
+    found = list(resource.index(connection, **asked))
+
+    if len(found) > size + 1:
+        # The limit was ignored, which some neutrons do when the
+        # pagination extension is off. Show what came rather than
+        # offer a next page that would never move.
+        return resource.ordered(found), None
+
+    more, found = len(found) > size, found[:size]
+    onward = None
+    if more and found:
+        onward = flask.url_for(
+            flask.request.endpoint,
+            **flask.request.view_args,
+            **{k: v for k, v in flask.request.args.items() if k != "marker"},
+            marker=found[-1].id,
+        )
+    return resource.ordered(found), onward
 
 
 # What a service says when an action does not apply: starting a server

@@ -116,6 +116,24 @@ from volume)` in those words, because people grep for them. Nested values
 render as `key=value` pairs rather than as a Python dictionary, keeping the
 empty ones as the CLI keeps them.
 
+## One page at a time
+
+A listing draws `PAGE_SIZE` rows, fifty by default, and offers a next page
+when there are more. The link carries whatever narrowed the listing, so
+paging through a filtered one stays filtered.
+
+Two things make that work. openstacksdk walks every page of its own accord
+unless told otherwise, so asking for a limit also means switching that off;
+left alone, drawing fifty rows would fetch the whole cloud. And one row
+more than a page is asked for, because its arrival is what says there is a
+next page: counting would mean asking the service a question most of them
+will not answer.
+
+Where a service ignores the limit, which some neutrons do when the
+pagination extension is off, everything it sent is drawn and no next page
+is offered, that link having nowhere to go. `PAGE_SIZE = 0` turns paging
+off altogether.
+
 ## Doing something
 
 A kind declares what the CLI can do to one of its things, and the show page

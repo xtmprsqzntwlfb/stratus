@@ -46,6 +46,11 @@ SESSION_COOKIE_SECURE = True
 # is not wrong for long. Nothing else on the page reloads.
 MESSAGE_SECONDS = 5
 
+# How many rows a listing draws before offering a next page. Zero means
+# no paging at all, which is the old behaviour and fine for a small
+# cloud: openstacksdk will then walk every page of its own accord.
+PAGE_SIZE = 50
+
 # Where to keep sessions. Empty means in memory, which is private to one
 # process: correct for `flask run`, wrong the moment a second worker
 # exists, since a session would be found only by the worker that made it.

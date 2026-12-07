@@ -12,4 +12,11 @@
 {% endif %}
 {% include "filters.html" with context %}
 {% include "listing.html" with context %}
+
+{% if onward or started %}
+<p class="paging">
+  {% if started %}<a href="{{ here }}">First page</a>{% endif %}
+  {% if onward %}<a href="{{ onward }}">Next page</a>{% endif %}
+</p>
+{% endif %}
 {% endblock %}
