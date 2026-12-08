@@ -23,6 +23,8 @@ import pytest
 
 from stratus import auth, resources
 
+from .conftest import Thing
+
 MINE = "proj-a"
 THEIRS = "proj-b"
 
@@ -65,29 +67,16 @@ ROUTE_IDS = [name for name, _, _ in ROUTES]
 
 def listed(kind, project):
     """Something a listing can render, belonging to one project."""
-    shape = {
-        "servers": dict(
-            status="ACTIVE",
-            addresses={},
-            image=None,
-            flavor=types.SimpleNamespace(original_name="m1.nano", id="42"),
-        ),
-        "images": dict(status="active"),
-        "networks": dict(subnet_ids=[]),
-        "flavors": dict(ram=1, disk=1, ephemeral=0, vcpus=1, is_public=True),
-        "volumes": dict(status="available", size=1, attachments=[]),
-    }[kind]
-    return types.SimpleNamespace(
-        id=f"{kind}-{project}", name=f"{kind}-of-{project}", **shape
+    return Thing(
+        id=f"{kind}-{project}",
+        name=f"{kind}-of-{project}",
+        status="ACTIVE",
+        is_public=True,
     )
 
 
 def shown(kind, project):
-    item = mock.MagicMock(is_public=True)
-    item.id = f"{kind}-{project}"
-    item.name = f"{kind}-of-{project}"
-    item.to_dict.return_value = {"id": item.id, "name": item.name}
-    return item
+    return Thing(id=f"{kind}-{project}", name=f"{kind}-of-{project}", is_public=True)
 
 
 def a_project(identifier):

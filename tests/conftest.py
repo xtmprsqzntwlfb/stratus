@@ -54,3 +54,24 @@ def app(monkeypatch):
 @pytest.fixture
 def client(app):
     return app.test_client()
+
+
+class Thing:
+    """A stand-in for anything a listing or a show page draws.
+
+    Whatever nobody set reads as None, which every column and formatter
+    in the project already copes with: a joined list of None is empty, a
+    server with no image says so, a missing flavor is blank. So a kind
+    added to the registry needs no stand-in added here.
+    """
+
+    def __init__(self, **known):
+        self.__dict__.update(known)
+
+    def __getattr__(self, name):
+        if name.startswith("_"):
+            raise AttributeError(name)
+        return None
+
+    def to_dict(self, ignore_none=False, **kw):
+        return dict(self.__dict__)

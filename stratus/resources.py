@@ -15,7 +15,27 @@ import typing
 import os_service_types
 
 from . import errors
-from .fields import Column, containers_in, fields_of, rendered
+from .fields import Column, containers_in, fields_of, readable, rendered
+
+
+# Bookkeeping neutron's resources carry that no page wants: a request
+# header the SDK keeps on them, and the old name for the project.
+NEUTRON_NOISE = frozenset({"if_match", "tenant_id"})
+
+
+def plainly(skips=frozenset(), ignore_none=False):
+    """A show page for a kind whose fields need no special handling."""
+
+    def details(connection, thing):
+        shown = fields_of(thing, skips=skips, ignore_none=ignore_none)
+        return rendered(shown, containers_in(shown))
+
+    return details
+
+
+def joined(attribute):
+    """A column holding a list or a dict, joined the way a show page does."""
+    return lambda thing: readable(getattr(thing, attribute, None))
 
 
 ########################################################################
@@ -260,21 +280,15 @@ def flavor_details(connection, flavor):
 # Image
 ########################################################################
 
-def image_details(connection, image):
-    """`openstack image show`."""
-    shown = fields_of(image, ignore_none=True)
-    return rendered(shown, containers_in(shown))
+# Glance's resource class declares every property an image could carry
+# and a real one sets a quarter of them, so the unset are left out.
+image_details = plainly(ignore_none=True)
 
 ########################################################################
 # Network
 ########################################################################
 
-def network_details(connection, network):
-    """`openstack network show`."""
-    # tenant_id is project_id under the name neutron used to use, and
-    # if_match is a request header the SDK keeps on the resource.
-    shown = fields_of(network, skips={"if_match", "tenant_id"})
-    return rendered(shown, containers_in(shown))
+network_details = plainly(NEUTRON_NOISE)
 
 ########################################################################
 # Block storage: volumes
@@ -744,6 +758,169 @@ CATALOGUE = {
             columns=volume_list,
             details=volume_details,
             empty="No volumes in this project.",
+        ),
+        Resource(
+            slug="keypairs",
+            heading="Keypairs",
+            service="compute",
+            # Nova knows a keypair by its name; there is no other id.
+            index=lambda connection, **q: connection.compute.keypairs(**q),
+            fetch=lambda connection, name: connection.compute.get_keypair(name),
+            columns=(
+                Column("Name", "name"),
+                Column("Fingerprint", "fingerprint"),
+                Column("Type", "type"),
+            ),
+            details=plainly(),
+            empty="No keypairs for this account.",
+            # `keypair set` does not exist, and nor does update_keypair.
+            create_form=(
+                Entry("name", "Name", required=True),
+                Entry("public_key", "Public key", hint="ssh-ed25519 AAAA..."),
+            ),
+            create=lambda connection, **attrs: connection.compute.create_keypair(
+                **attrs
+            ),
+            actions=(
+                deletion(
+                    lambda connection, name: connection.compute.delete_keypair(name),
+                    "{name} will be deleted. Servers already built with it keep "
+                    "the key they were given.",
+                ),
+            ),
+        ),
+        Resource(
+            slug="security-groups",
+            heading="Security groups",
+            service="network",
+            filters=(Filter("name", "Name"),),
+            index=lambda connection, **q: connection.network.security_groups(**q),
+            fetch=lambda connection, name: connection.network.get_security_group(
+                name
+            ),
+            columns=(
+                Column("ID", "id"),
+                Column("Name", "name"),
+                Column("Description", "description"),
+                Column("Project", "project_id"),
+                Column("Tags", joined("tags")),
+                Column("Shared", "is_shared"),
+            ),
+            details=plainly(NEUTRON_NOISE),
+            empty="No security groups in this project.",
+            create_form=(
+                Entry("name", "Name", required=True),
+                Entry("description", "Description"),
+            ),
+            create=lambda connection, **attrs: (
+                connection.network.create_security_group(**attrs)
+            ),
+            update_form=(
+                Entry("name", "Name", required=True),
+                Entry("description", "Description"),
+            ),
+            update=lambda connection, identifier, **attrs: (
+                connection.network.update_security_group(identifier, **attrs)
+            ),
+            actions=(
+                deletion(
+                    lambda connection, name: (
+                        connection.network.delete_security_group(name)
+                    ),
+                    "{name} will be deleted, and anything relying on its rules "
+                    "will stop being allowed through.",
+                ),
+            ),
+        ),
+        Resource(
+            slug="subnets",
+            heading="Subnets",
+            service="network",
+            filters=(Filter("name", "Name"),),
+            index=lambda connection, **q: connection.network.subnets(**q),
+            fetch=lambda connection, name: connection.network.get_subnet(name),
+            columns=(
+                Column("ID", "id"),
+                Column("Name", "name"),
+                Column("Network", "network_id"),
+                Column("Subnet", "cidr"),
+            ),
+            details=plainly(NEUTRON_NOISE),
+            empty="No subnets in this project.",
+            update_form=(
+                Entry("name", "Name", required=True),
+                Entry("description", "Description"),
+            ),
+            update=lambda connection, identifier, **attrs: (
+                connection.network.update_subnet(identifier, **attrs)
+            ),
+            actions=(
+                deletion(
+                    lambda connection, name: connection.network.delete_subnet(name),
+                    "{name} will be deleted, and the addresses it hands out "
+                    "will stop being handed out.",
+                ),
+            ),
+        ),
+        Resource(
+            slug="ports",
+            heading="Ports",
+            service="network",
+            filters=(Filter("name", "Name"), Filter("status", "Status")),
+            index=lambda connection, **q: connection.network.ports(**q),
+            fetch=lambda connection, name: connection.network.get_port(name),
+            columns=(
+                Column("ID", "id"),
+                Column("Name", "name"),
+                Column("MAC Address", "mac_address"),
+                Column("Fixed IP Addresses", joined("fixed_ips")),
+                Column("Status", "status"),
+            ),
+            details=plainly(NEUTRON_NOISE),
+            empty="No ports in this project.",
+            update_form=(
+                Entry("name", "Name", required=True),
+                Entry("description", "Description"),
+            ),
+            update=lambda connection, identifier, **attrs: (
+                connection.network.update_port(identifier, **attrs)
+            ),
+            actions=(
+                deletion(
+                    lambda connection, name: connection.network.delete_port(name),
+                    "{name} will be deleted, and whatever is attached through "
+                    "it will lose that attachment.",
+                ),
+            ),
+        ),
+        Resource(
+            slug="floating-ips",
+            heading="Floating IPs",
+            service="network",
+            # A floating IP has no name, so none of the usual filters.
+            index=lambda connection, **q: connection.network.ips(**q),
+            fetch=lambda connection, name: connection.network.get_ip(name),
+            columns=(
+                Column("ID", "id"),
+                Column("Floating IP Address", "floating_ip_address"),
+                Column("Fixed IP Address", "fixed_ip_address"),
+                Column("Port", "port_id"),
+                Column("Floating Network", "floating_network_id"),
+                Column("Project", "project_id"),
+            ),
+            details=plainly(NEUTRON_NOISE),
+            empty="No floating IPs in this project.",
+            # `floating ip set` has a description and little else.
+            update_form=(Entry("description", "Description"),),
+            update=lambda connection, identifier, **attrs: (
+                connection.network.update_ip(identifier, **attrs)
+            ),
+            actions=(
+                deletion(
+                    lambda connection, name: connection.network.delete_ip(name),
+                    "{name} will be released back to the pool.",
+                ),
+            ),
         ),
     )
 }

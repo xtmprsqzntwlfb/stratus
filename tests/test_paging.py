@@ -2,12 +2,13 @@
 
 import operator
 import re
-import types
 import unittest.mock as mock
 
 import pytest
 
 from stratus import auth, resources
+
+from .conftest import Thing
 
 PROJECT = "54766a28ae56492591852dc1b53e9b66"
 LOGGED_IN = {
@@ -26,15 +27,9 @@ def index_call(kind):
 
 
 def a_row(kind, n):
-    shape = {
-        "servers": dict(status="ACTIVE", addresses={}, image=None,
-                        flavor=types.SimpleNamespace(original_name="m1.nano", id="f")),
-        "images": dict(status="active"),
-        "networks": dict(subnet_ids=[]),
-        "flavors": dict(ram=1, disk=1, ephemeral=0, vcpus=1, is_public=True),
-        "volumes": dict(status="available", size=1, attachments=[]),
-    }[kind]
-    return types.SimpleNamespace(id=f"id-{n:03}", name=f"thing-{n:03}", **shape)
+    return Thing(
+        id=f"id-{n:03}", name=f"thing-{n:03}", status="ACTIVE", is_public=True
+    )
 
 
 @pytest.fixture
