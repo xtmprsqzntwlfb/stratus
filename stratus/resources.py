@@ -1,13 +1,12 @@
-"""What the CLI prints, written down.
+"""Declarations of what the CLI prints for each kind of resource.
 
-One declaration per kind of thing a project holds, saying which columns a
-listing has, which fields a show page has, how to fetch either, and which
-service it leans on. A page cannot quietly stop matching the command it is
-named after, because the page is the declaration.
+One declaration per kind, giving the columns of a listing, the fields of
+a show page, how to fetch either, which service provides it, and what may
+be created, updated or deleted. A page is its declaration, so it cannot
+diverge from the command it is named after.
 
-The machinery that turns these into rows and pairs lives in fields.py and
-knows nothing about OpenStack. What follows is arranged by service, each
-with its own constants, its own quirks and the reasons for them.
+The machinery that renders these is in fields.py and is not specific to
+OpenStack. This module is arranged by service.
 """
 
 import typing
@@ -18,13 +17,13 @@ from . import errors
 from .fields import Column, containers_in, fields_of, readable, rendered
 
 
-# Bookkeeping neutron's resources carry that no page wants: a request
-# header the SDK keeps on them, and the old name for the project.
+# Attributes neutron resources carry that no page shows: a request
+# header the SDK stores, and the former name for the project.
 NEUTRON_NOISE = frozenset({"if_match", "tenant_id"})
 
 
 def plainly(skips=frozenset(), ignore_none=False):
-    """A show page for a kind whose fields need no special handling."""
+    """Build a show page for a kind whose fields need no special handling."""
 
     def details(connection, thing):
         shown = fields_of(thing, skips=skips, ignore_none=ignore_none)
@@ -34,7 +33,7 @@ def plainly(skips=frozenset(), ignore_none=False):
 
 
 def joined(attribute):
-    """A column holding a list or a dict, joined the way a show page does."""
+    """Build a column for a list or dict attribute, joined for display."""
     return lambda thing: readable(getattr(thing, attribute, None))
 
 
@@ -63,13 +62,13 @@ PROJECT_SHOW = (
 # Compute: servers
 ########################################################################
 
-# What `openstack server list` puts in the Image column for a server booted
-# straight from a volume, which therefore has no image. Worth spelling the
-# way the CLI spells it, since people grep for it.
+# What `openstack server list` shows in the Image column for a server
+# booted from a volume. Spelled as the CLI spells it, because it is
+# searched for.
 NO_IMAGE = "N/A (booted from volume)"
 
-# The power state is a number on the wire and a word in the CLI. Index is
-# the number; the gaps are states nova never reports.
+# The power state is a number in the API and a word in the CLI. The index
+# is the number. The gaps are states nova does not report.
 POWER_STATES = (
     "NOSTATE",
     "Running",
@@ -97,15 +96,15 @@ def addresses_of(addresses):
     )
 
 def networks_of(server):
-    """The Networks column: ``net=ip, ip; other=ip``, as the CLI joins it."""
+    """Return the Networks column as ``net=ip, ip; other=ip``."""
     return addresses_of(server.addresses)
 
 def flavor_of(server):
-    """The Flavor column.
+    """Return the Flavor column.
 
-    Compute embeds the flavor in the server from microversion 2.47, so this
-    costs no extra request. Older clouds return only an id, and there the
-    column is left as that id rather than fetched one server at a time.
+    Compute embeds the flavor in the server from microversion 2.47, so
+    this costs no request. Older clouds return only an id, which is shown
+    as it is rather than resolved per server.
     """
     flavor = server.flavor
     if flavor is None:
@@ -113,18 +112,16 @@ def flavor_of(server):
     return flavor.original_name or flavor.id or ""
 
 def image_names(connection, servers):
-    """Map image id to image name for the images these servers came from.
+    """Return a map of image id to name for the images these servers use.
 
-    `openstack server list` shows image names, which compute does not
-    return, so they have to be fetched. Only the distinct images actually in
-    front of us are asked for: a cloud can hold far more images than a
-    project holds servers, so listing them all to find two is the wrong way
-    round.
+    ``openstack server list`` shows image names, which compute does not
+    return. Only the distinct images in the listing are requested: a cloud
+    can hold far more images than a project holds servers.
     """
     found = {}
     for identifier in {s.image.id for s in servers if s.image and s.image.id}:
-        # One image at a time, so that one deleted since, or one this
-        # account may not look at, costs only its own name.
+        # One image at a time, so a deleted or unreadable image costs
+        # only its own name.
         name = errors.optionally(
             lambda i=identifier: connection.image.get_image(i).name,
             None,
@@ -135,7 +132,7 @@ def image_names(connection, servers):
     return found
 
 def server_list(images, query=()):
-    """`openstack server list`, given the image names it needs to print."""
+    """Return the columns of ``openstack server list``."""
 
     def image_of(server):
         identifier = server.image.id if server.image else None
@@ -152,21 +149,20 @@ def server_list(images, query=()):
         Column("Flavor", flavor_of),
     )
     if dict(query).get("all_projects"):
-        # `server list --all-projects` adds it on the end, and only
-        # server list does: volume list with the same flag does not.
+        # Only `server list --all-projects` adds this column. `volume
+        # list --all-projects` does not.
         columns += (Column("Project ID", "project_id"),)
     return columns
 
 # `openstack server show` prints the whole resource rather than a chosen few
 # fields, so it is described by what to leave out rather than what to put in.
 
-# Keys openstacksdk adds for its own convenience, which no API returns.
+# Keys openstacksdk adds for convenience, which no API returns.
 SERVER_SHOW_SKIPS = frozenset(
     {
         "block_device_mapping",
-        # The create-time parameter, not the answer: compute reports what a
-        # server actually has in has_config_drive. The CLI renames that one
-        # over the top of this one, which amounts to the same thing.
+        # The create-time parameter. Compute reports the actual value in
+        # has_config_drive.
         "config_drive",
         "flavor_id",
         "host",
@@ -186,13 +182,12 @@ SERVER_SHOW_SKIPS = frozenset(
     }
 )
 
-# Keys worth printing only when the server has them.
+# Keys shown only when the server has them.
 SERVER_SHOW_OPTIONAL = frozenset({"admin_password", "fault", "security_groups"})
 
-# Keys the CLI runs through a formatting column before printing. The rest it
-# prints as Python renders them, which is why an empty list shows as nothing
-# in the tags row and as [] in the server_groups row just below it. Matching
-# that means knowing which row is which.
+# Keys the CLI passes through a formatting column. The rest it prints as
+# Python renders them, so an empty list shows as nothing in the tags row
+# and as [] in the server_groups row.
 SERVER_SHOW_FORMATTED = frozenset(
     {
         "addresses",
@@ -206,7 +201,7 @@ SERVER_SHOW_FORMATTED = frozenset(
 )
 
 def server_details(connection, server):
-    """`openstack server show`."""
+    """Return the fields of ``openstack server show``."""
     shown = fields_of(server, skips=SERVER_SHOW_SKIPS, optional=SERVER_SHOW_OPTIONAL)
 
     image = shown.get("image") or {}
@@ -221,9 +216,8 @@ def server_details(connection, server):
     else:
         shown["image"] = NO_IMAGE
 
-    # Attached volumes are the one place the CLI throws empty keys away,
-    # and it drops the SDK's location with them. A volume otherwise arrives
-    # with half a dozen blanks that say nothing about the attachment.
+    # Attached volumes are the only field where the CLI discards empty
+    # keys, along with the SDK's location.
     volumes = shown.get("attached_volumes")
     if volumes:
         shown["attached_volumes"] = [
@@ -246,22 +240,21 @@ def server_details(connection, server):
 ########################################################################
 
 def flavor_access(connection, flavor):
-    """Which projects may use a private flavor, or None for a public one.
+    """Return the projects allowed a private flavor, or None if public.
 
-    Not an attribute of the flavor: nova answers it separately, and the
-    CLI only asks when the flavor is private, a public one being open to
-    everybody. A refusal leaves the field empty rather than the page.
+    Not an attribute of the flavor. Nova serves it separately, and the
+    CLI requests it only for a private flavor.
     """
     if flavor.is_public:
-        return None  # the CLI's answer for a flavor open to everybody
+        return None  # what the CLI reports for a public flavor
     granted = errors.optionally(
         lambda: list(connection.compute.get_flavor_access(flavor.id)),
         None,
         about="which projects may use this flavor",
     )
     if granted is None:
-        # Not finding out is not the same as nobody, and None here would
-        # be read as the line above. Say nothing instead.
+        # An unanswered request is not the same as no projects, and None
+        # would be read as the line above.
         return ""
     return [
         access.get("tenant_id") if isinstance(access, dict) else access.tenant_id
@@ -269,9 +262,9 @@ def flavor_access(connection, flavor):
     ]
 
 def flavor_details(connection, flavor):
-    """`openstack flavor show`."""
+    """Return the fields of ``openstack flavor show``."""
     # original_name is the SDK's copy of name, kept for servers that embed
-    # a flavor. The CLI hides it and so does this.
+    # a flavor. The CLI hides it.
     shown = fields_of(flavor, skips={"original_name"})
     shown["access_project_ids"] = flavor_access(connection, flavor)
     return rendered(shown, containers_in(shown))
@@ -280,8 +273,8 @@ def flavor_details(connection, flavor):
 # Image
 ########################################################################
 
-# Glance's resource class declares every property an image could carry
-# and a real one sets a quarter of them, so the unset are left out.
+# The glance resource class declares every property an image may carry,
+# and a real image sets about a quarter of them. The unset are omitted.
 image_details = plainly(ignore_none=True)
 
 ########################################################################
@@ -295,12 +288,11 @@ network_details = plainly(NEUTRON_NOISE)
 ########################################################################
 
 def server_names(connection, volumes):
-    """Names for the servers these volumes are attached to.
+    """Return a map of server id to name for the attached servers.
 
-    `volume list` prints a server's name where it has one and its id where
-    it does not, and gets the names by listing the project's servers once.
-    Skipped entirely when nothing is attached, and forgiven when compute
-    will not answer, since an id in the column still says which server.
+    ``volume list`` shows a server's name where it has one and its id
+    otherwise, listing the project's servers once. Skipped when nothing is
+    attached.
     """
     if not any(volume.attachments for volume in volumes):
         return {}
@@ -312,7 +304,7 @@ def server_names(connection, volumes):
     return {server.id: server.name for server in listed}
 
 def attached_to(volume, names):
-    """The Attached to column, spaced as the CLI spaces it."""
+    """Return the Attached to column, spaced as the CLI spaces it."""
     return "".join(
         "Attached to {} on {} ".format(
             names.get(attachment["server_id"], attachment["server_id"]),
@@ -322,7 +314,7 @@ def attached_to(volume, names):
     )
 
 def volume_list(names, query=()):
-    """`openstack volume list`, given the server names it needs to print."""
+    """Return the columns of ``openstack volume list``."""
     return (
         Column("ID", "id"),
         Column("Name", "name"),
@@ -331,8 +323,8 @@ def volume_list(names, query=()):
         Column("Attached to", lambda volume: attached_to(volume, names)),
     )
 
-# Columns cinder no longer fills in, and ones that only mean anything on
-# the way in. The CLI drops the same set, under the API's names for them.
+# Columns cinder no longer populates, and create-only parameters. The CLI
+# drops the same set, under the API's names.
 VOLUME_SHOW_SKIPS = frozenset(
     {
         "extended_replication_status",
@@ -347,7 +339,7 @@ VOLUME_SHOW_OPTIONAL = frozenset(
 )
 
 def volume_details(connection, volume):
-    """`openstack volume show`."""
+    """Return the fields of ``openstack volume show``."""
     shown = fields_of(volume, skips=VOLUME_SHOW_SKIPS, optional=VOLUME_SHOW_OPTIONAL)
     return rendered(shown, containers_in(shown))
 
@@ -355,51 +347,47 @@ def volume_details(connection, volume):
 # The registry
 ########################################################################
 
-# Clouds name the same service differently depending on their age, so
-# volumev3 and block-storage have to come out as one thing before anything
-# can be looked up by name. openstacksdk carries this table already.
+# Clouds name the same service differently by age, so volumev3 and
+# block-storage must normalise to one name before a lookup. openstacksdk
+# provides the table.
 SERVICE_TYPES = os_service_types.ServiceTypes()
 
 def catalogue_of(connection):
-    """The service types this token was told about, or None if unknown.
+    """Return the service types in this token's catalogue, or None.
 
-    Read off the token rather than asked for. The catalogue arrived with
-    the scoped token, so this costs nothing, where asking each service
-    whether it is there would cost a request per service on every project
-    page. It answers "is this service on this cloud", not "is it well":
-    one that is listed and silent still gets its own 503.
+    Read from the token rather than requested, so it costs nothing.
+    Reports whether a service is on this cloud, not whether it responds:
+    a listed but silent service still returns its own 503.
     """
     catalogue = connection.session.auth.get_access(connection.session).service_catalog
     offered = {
         SERVICE_TYPES.get_service_type(entry["type"]) or entry["type"]
         for entry in catalogue.catalog
     }
-    # An empty catalogue means the token never carried one, not that the
-    # cloud runs nothing, so say that the question went unanswered.
+    # An empty catalogue means the token carried none, not that the cloud
+    # runs no services.
     return offered or None
 
 class Action(typing.NamedTuple):
-    """Something the CLI can do to one of these, and this can too."""
+    """An operation the CLI can perform on one resource."""
 
-    name: str  # the URL segment, and the verb the CLI uses
-    label: str  # what the button says
+    name: str  # the URL segment, and the CLI's verb
+    label: str  # the button text
     perform: typing.Any  # connection, identifier -> None
-    done: str  # what to say when it worked, given {name}
-    # Set on anything that cannot be undone, in the words to ask in. The
-    # CLI asks nothing, but a button is easier to hit by accident than a
-    # command is to type, so one page stands between them.
+    done: str  # message on success, formatted with {name}
+    # Set on an operation that cannot be undone, to the question to ask.
+    # The CLI does not confirm, but a button is easier to press by
+    # accident than a command is to type.
     confirm: str = ""
-    # Whether the thing is gone afterwards, and so has no page to go back
-    # to.
+    # Whether the resource no longer exists afterwards.
     vanishes: bool = False
 
 
 class Entry(typing.NamedTuple):
-    """One thing a form asks for in order to create something.
+    """One field of a create or update form.
 
-    The name is both the field in the form and the keyword the SDK takes,
-    because every create in openstacksdk is **attrs and there is no
-    translation worth inventing between the two.
+    The name is both the form field and the keyword sent to the SDK.
+    Every create and update in openstacksdk takes ``**attrs``.
     """
 
     name: str
@@ -407,33 +395,31 @@ class Entry(typing.NamedTuple):
     kind: str = "text"  # text, number, or choose
     required: bool = False
     hint: str = ""
-    # For a choose: connection -> [(value, label)]. The point of a form
-    # over a command line is not having to know an id by heart.
+    # For a choose: connection -> [(value, label)].
     options: typing.Any = None
-    # What the service wants, where that is not simply what was chosen.
+    # Converts the chosen value into what the service expects.
     shape: typing.Any = None
 
 
 class Filter(typing.NamedTuple):
     """One way a listing may be narrowed, as the CLI narrows it."""
 
-    name: str  # the key in the query string and on the way to the SDK
+    name: str  # the key in the query string and in the SDK call
     label: str
 
 
 class Resource(typing.NamedTuple):
-    """One kind of thing a project holds, and the two pages showing it."""
+    """One kind of resource, and the pages that show it."""
 
-    slug: str  # the URL segment, and the plural the CLI uses
+    slug: str  # the URL segment, and the CLI's plural
     heading: str
     index: typing.Any  # connection -> the items
     fetch: typing.Any  # connection, id -> one item
     columns: typing.Any  # the list columns, or extras -> them
     details: typing.Any  # connection, item -> (label, value) pairs
     empty: str
-    # What the CLI lets this listing be narrowed by. Only these reach the
-    # SDK: a query parameter nobody declared is dropped rather than
-    # forwarded, so the address bar cannot invent arguments for it.
+    # What the CLI allows this listing to be narrowed by. Only these
+    # reach the SDK; an undeclared query parameter is dropped.
     filters: tuple = ()
     # Whether the CLI has --all-projects for it. Nova and cinder do.
     all_projects: bool = False
@@ -447,25 +433,23 @@ class Resource(typing.NamedTuple):
     update_form: tuple = ()
     # connection, identifier, **attrs -> the updated thing
     update: typing.Any = None
-    # A second call the listing would like but can do without: names for
-    # the ids the primary call returned, mostly. Whatever it gives back
-    # is handed to `columns`. It is allowed to fail, and when it does the
-    # listing still draws with ids where names would have been.
+    # A further call the listing can do without, usually resolving names
+    # for ids. Its result is passed to `columns`. It may fail, in which
+    # case the listing shows ids.
     enrich: typing.Any = None
-    # The service this leans on, spelled as the catalogue spells it, so it
-    # can be looked for there and named when it is not answering.
+    # The service this requires, spelled as the catalogue spells it.
     service: str = "cloud"
-    # What to say when the cloud has no such service at all. The generated
-    # line is usually enough; set this where a cloud's own wording helps.
+    # Shown when the cloud has no such service. The generated line is
+    # usually sufficient.
     absent: str = ""
-    # Set where the CLI sorts a listing itself rather than printing it in
-    # the order the service sent. Most do not; `image list` defaults to
-    # --sort name:asc and reorders what glance returned.
+    # Set where the CLI sorts a listing rather than printing it in the
+    # order received. Most do not. `image list` defaults to
+    # --sort name:asc.
     sort: typing.Any = None
 
     @property
     def label(self):
-        """The service named for a reader rather than for a catalogue."""
+        """Return the service name in a form fit for display."""
         return self.service.replace("-", " ")
 
     @property
@@ -473,20 +457,18 @@ class Resource(typing.NamedTuple):
         return self.absent or f"no {self.label} service on this cloud"
 
     def offered_by(self, catalogue):
-        """Whether this is worth offering, given what the cloud lists.
+        """Return whether this cloud lists the service.
 
         A catalogue of None means the question could not be answered, and
-        then everything is offered: a page that turns out to be empty is a
-        smaller wrong than a page silently withheld.
+        everything is offered.
         """
         return catalogue is None or self.service in catalogue
 
     def extras(self, connection, items):
-        """Whatever the listing wants beyond its primary call.
+        """Return the enrichment for this listing, or nothing.
 
-        Wrapped rather than trusted, so that a resource declaring an
-        enrichment does not also have to remember to forgive it. The
-        primary call above is the only one allowed to fail the page.
+        Wrapped here, so a resource declaring an enrichment need not also
+        handle its failure. Only the primary call may fail the page.
         """
         if self.enrich is None:
             return {}
@@ -516,10 +498,10 @@ class Resource(typing.NamedTuple):
         return None
 
     def query_from(self, given):
-        """The filters this resource understands, as the request gave them.
+        """Return the declared filters present in the request.
 
-        Anything undeclared is ignored rather than passed along. The
-        alternative is letting a URL hand arbitrary keywords to the SDK.
+        Undeclared parameters are ignored, so a URL cannot pass arbitrary
+        keywords to the SDK.
         """
         query = {}
         for narrowing in self.filters:
@@ -534,12 +516,12 @@ class Resource(typing.NamedTuple):
         return sorted(items, key=self.sort) if self.sort else items
 
 def flavors_to_choose(connection):
-    """`openstack flavor list`, as a picker. Public ones, as the CLI asks."""
+    """Return public flavors as picker options, as the CLI requests them."""
     return [(f.id, f.name) for f in connection.compute.flavors(is_public=True)]
 
 
 def images_to_choose(connection):
-    """`openstack image list`, as a picker, in the order that prints."""
+    """Return images as picker options, in the order the CLI prints."""
     return sorted(
         ((i.id, i.name) for i in connection.image.images()),
         key=lambda pair: str(pair[1]),
@@ -551,10 +533,10 @@ def networks_to_choose(connection):
 
 
 def deletion(remove, caution):
-    """`openstack <kind> delete`, which every one of these kinds has.
+    """Build the delete action, which every kind has.
 
-    All four services take the plain call: the CLI's --force, --cascade
-    and the rest are off unless asked for, and nothing here asks.
+    Every service takes the plain call. The CLI's --force, --cascade and
+    the rest default to off and are not sent.
     """
     return Action(
         "delete",

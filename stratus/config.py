@@ -1,63 +1,54 @@
-"""Built-in defaults, and the bottom of three layers of configuration.
+"""Default configuration, the first of three layers.
 
 Each layer overrides the one before it:
 
-1. this module, holding defaults that let Stratus start with no setup,
-2. ``local_settings.py`` beside it, describing one deployment,
+1. this module, which lets Stratus start with no configuration,
+2. ``local_settings.py`` beside it, which describes one deployment,
 3. ``STRATUS_`` environment variables, for a single run.
 
-A name has to be in capitals to count as a setting, in all three.
+Only names in capitals are read, in all three layers.
 """
 
 import datetime
 import secrets
 
-# Where Keystone lives, pre-filling the login form. Empty means the form
-# starts blank and whoever logs in types the endpoint themselves.
+# Keystone endpoint, used to pre-fill the login form. Empty leaves the
+# field blank.
 AUTH_URL = ""
 
-# Keystone domain of the user, unless the login form says otherwise.
+# Default Keystone domain for the user, shown in the login form.
 USER_DOMAIN_NAME = "Default"
 
-# Flask's signing key. Nothing signs anything at the moment: the session
-# cookie carries an opaque name looked up on the server, so it needs no
-# signature, and the session itself never reaches the browser. Kept
-# because it is the one setting every Flask extension reaches for, and
-# the first thing to need it will be CSRF tokens. A generated key is
-# fine until then.
+# Flask's signing key, currently unused: the session cookie carries an
+# opaque name looked up on the server and needs no signature. Retained
+# because Flask extensions expect it. A generated key suffices.
 SECRET_KEY = secrets.token_bytes(32)
 
-# True, or a path to a CA bundle, or False to accept any TLS certificate.
+# True, a path to a CA bundle, or False to accept any TLS certificate.
 VERIFY = True
 
-# The cookie holds only a name for a session kept on the server, but that
-# name is as good as the token behind it, so it is guarded the same way:
-# never readable by a script, never sent on another site's request, and
-# never over plain HTTP.
+# The cookie holds only a session name, but that name grants the same
+# access as the token behind it, so it is guarded the same way.
 SESSION_COOKIE_NAME = "stratus"
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = "Lax"
-# Turn this off only to run the development server over http, and only
-# then. A cookie sent in clear is a session anyone on the path can take.
+# Disable only to run the development server over HTTP. A cookie sent in
+# clear can be captured in transit.
 SESSION_COOKIE_SECURE = True
 
-# How long a page reporting something done waits before reloading itself.
-# Long enough to read the message, short enough that the listing behind it
-# is not wrong for long. Nothing else on the page reloads.
+# Seconds a page reporting a completed operation waits before reloading.
+# Only pages carrying such a message reload.
 MESSAGE_SECONDS = 5
 
-# How many rows a listing draws before offering a next page. Zero means
-# no paging at all, which is the old behaviour and fine for a small
-# cloud: openstacksdk will then walk every page of its own accord.
+# Rows per listing page. Zero disables paging, in which case openstacksdk
+# fetches every page itself.
 PAGE_SIZE = 50
 
-# Where to keep sessions. Empty means in memory, which is private to one
-# process: correct for `flask run`, wrong the moment a second worker
-# exists, since a session would be found only by the worker that made it.
-# A path puts them in files instead, shared by every worker on the host.
+# Where sessions are kept. Empty selects memory, which is private to one
+# process and so suits `flask run` only. A path selects files, shared by
+# every worker on the host.
 SESSION_STORE_PATH = ""
 
-# How long a session may live without its token saying otherwise. The
-# record expires with the token when that comes first, which it usually
-# does, Keystone handing out hours rather than days.
+# Maximum session lifetime. A record expires with its token when that
+# comes first, which it usually does.
 PERMANENT_SESSION_LIFETIME = datetime.timedelta(hours=12)

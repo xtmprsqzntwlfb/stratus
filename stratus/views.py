@@ -1,4 +1,4 @@
-"""Routes. One blueprint, because there is only ever going to be one."""
+"""HTTP routes. One blueprint serves the whole application."""
 
 import typing
 
@@ -24,8 +24,8 @@ class Field(typing.NamedTuple):
         return self.kind == "password"
 
 
-# The form, the parameters sent to Keystone and what gets re-rendered after a
-# failure are all this one declaration, so they cannot drift apart.
+# One declaration drives the form, the parameters sent to Keystone, and
+# what is re-rendered after a failure.
 LOGIN_FORM = (
     Field(
         "auth_url",
@@ -41,7 +41,7 @@ LOGIN_FORM = (
 
 
 def _submitted():
-    """Credentials as typed, with the stray whitespace of a paste removed."""
+    """Return the credentials as typed, with surrounding whitespace removed."""
     typed = {}
     for field in LOGIN_FORM:
         value = flask.request.form.get(field.name, "")
@@ -55,7 +55,7 @@ def _prefilled():
 
 
 def _onward(destination):
-    """Follow a ``next`` only where it stays inside Stratus."""
+    """Return ``next`` if it points within this application, else the index."""
     looks_internal = destination and destination.startswith("/")
     looks_absolute = destination and destination.startswith("//")
     if looks_internal and not looks_absolute:
@@ -72,12 +72,11 @@ def index():
 @bp.route("/projects")
 @auth.login_required
 def projects():
-    """`openstack project list --my-projects`.
+    """``openstack project list --my-projects``.
 
-    Plain `project list` asks for every project on the cloud and is refused
-    anyone who is not an administrator. The projects a user can actually
-    reach are the ones their own token can be scoped to, which is the same
-    set the CLI reaches for with --my-projects.
+    Plain ``project list`` requests every project on the cloud and is
+    refused to non-administrators. The projects a user can reach are
+    those their own token can be scoped to.
     """
     errors.about("identity")
     connection = auth.connection()
@@ -98,11 +97,11 @@ def projects():
 @bp.route("/projects/<project_id>")
 @auth.login_required
 def project(project_id):
-    """`openstack project show`, on a connection scoped to that project.
+    """``openstack project show``, on a connection scoped to that project.
 
-    The project is named in the path rather than remembered as a current
-    one, so that a page says which project it is about the way a CLI
-    invocation does, and two of them can be open at once.
+    The project is named in the path rather than held as a current
+    project in the session, so a page states which project it concerns
+    and two may be open at once.
     """
     errors.about("identity")
     with errors.scoped(project_id) as connection:
@@ -119,13 +118,12 @@ def project(project_id):
 
 
 def _what_this_cloud_runs(project_id, connection):
-    """Which kinds are worth linking to, and which the cloud does not run.
+    """Return the kinds this cloud offers, and those it does not run.
 
-    Decided from the catalogue the token already carries, so that a cloud
-    without cinder offers no Volumes link rather than a link to a 503, and
-    so that deciding it costs no requests. A service that is listed but
-    unwell still gets as far as its own page, which is where it belongs:
-    neutron being down is neutron's problem and not the servers page's.
+    Decided from the service catalogue in the token, so it costs no
+    request. A cloud without cinder offers no Volumes link. A service
+    that is listed but not responding still reaches its own page, where
+    the 503 belongs.
     """
     catalogue = resources.catalogue_of(connection)
     offered, absent = [], []
@@ -143,11 +141,10 @@ def _what_this_cloud_runs(project_id, connection):
 
 
 def _project_label(project_id, connection):
-    """What to call the project in the trail.
+    """Return the project's name for the breadcrumb, or its id.
 
-    Its name, which the scoped token already carries, falling back to the
-    id if the token somehow cannot say. No banner for that: the id is
-    what the address bar shows anyway, so it is a label, not a gap.
+    The name comes from the scoped token. No notice is raised if it is
+    unavailable: the id is a label, not missing data.
     """
     named = errors.optionally(lambda: auth.project_name(connection), None)
     return named or project_id
@@ -181,7 +178,7 @@ def _crumbs(project_id, connection, resource=None):
 @bp.route("/projects/<project_id>/<kind>")
 @auth.login_required
 def collection(project_id, kind):
-    """`openstack <kind> list`, for whichever kind the registry knows."""
+    """``openstack <kind> list``, for any kind in the registry."""
     resource = _kind(kind)
     with errors.scoped(project_id) as connection:
         # Scoping is behind us, so the service in question is now its own.
@@ -215,16 +212,15 @@ def collection(project_id, kind):
 
 
 def _one_page(resource, connection, query):
-    """One page of a listing, and where the next one starts.
+    """Return one page of a listing and the link to the next.
 
-    openstacksdk walks every page of its own accord, which for a cloud
-    of any size means fetching the lot to draw fifty rows. Asking for a
-    limit means also telling it to stop doing that.
+    openstacksdk follows pagination itself, so a limit must be sent with
+    ``paginated=False``. Otherwise drawing fifty rows fetches every row
+    the cloud has.
 
-    One more row than the page is asked for: if it arrives, there is a
-    next page, and the spare is dropped rather than shown. That beats
-    asking the service how many there are in total, which most of them
-    will not say.
+    One row more than the page is requested. Its arrival indicates a
+    further page, and it is discarded. Most services will not report a
+    total.
     """
     size = flask.current_app.config["PAGE_SIZE"]
     if not size:
@@ -237,9 +233,8 @@ def _one_page(resource, connection, query):
     found = list(resource.index(connection, **asked))
 
     if len(found) > size + 1:
-        # The limit was ignored, which some neutrons do when the
-        # pagination extension is off. Show what came rather than
-        # offer a next page that would never move.
+        # The limit was ignored, as neutron does without the pagination
+        # extension. Render everything and offer no next page.
         return resource.ordered(found), None
 
     more, found = len(found) > size, found[:size]
@@ -254,20 +249,18 @@ def _one_page(resource, connection, query):
     return resource.ordered(found), onward
 
 
-# What a service says when an action does not apply: starting a server
-# that is already running, rebooting one that is building. The CLI prints
-# the reason and stops; a 500 would be a lie about whose fault it is.
+# Returned when an action does not apply, such as starting a server that
+# is already running. The CLI prints the reason and stops.
 REFUSALS = (400, 409)
 
 
 @bp.route("/projects/<project_id>/<kind>/create", methods=["GET", "POST"])
 @auth.login_required
 def create(project_id, kind):
-    """`openstack <kind> create`.
+    """``openstack <kind> create``.
 
-    A static `create` beats the `<item_id>` rule whichever order the two
-    are declared in, so this shadows nothing, short of a thing whose id
-    is the word create, which no service hands out.
+    A static ``create`` segment takes precedence over the ``<item_id>``
+    rule in either declaration order, so this shadows nothing.
     """
     resource = _kind(kind)
     if not resource.creatable:
@@ -311,11 +304,10 @@ def create(project_id, kind):
 
 
 def _choices(entries, connection):
-    """What each picker can offer, asked of the cloud.
+    """Return the options for each picker, retrieved from the cloud.
 
-    Forgiven when a service will not answer, like any other enrichment:
-    an empty picker and a notice saying why beats a page that will not
-    draw. A required field left empty then says so in the ordinary way.
+    Treated as an enrichment. A service that does not respond leaves an
+    empty picker and a notice, rather than an undrawn page.
     """
     return {
         entry.name: errors.optionally(
@@ -329,15 +321,13 @@ def _choices(entries, connection):
 
 
 def _filled_in(entries, offered, keep_blanks=False):
-    """What the form said, what to send, and the first thing wrong.
+    """Return the submitted values, the attributes to send, and any error.
 
-    Checked here rather than left to the service, because a blank
-    required field is a question for the person at the form, and a round
-    trip to be told so is a round trip wasted.
+    Validated here rather than at the service, so a blank required field
+    costs no round trip.
 
-    Every field is read even once something is wrong, so that what comes
-    back has everything that was typed in it. Stopping at the first
-    complaint would make the reader fill the form in twice.
+    Every field is read even after an error, so the re-rendered form
+    retains everything that was entered.
     """
     shown, attrs, wrong = {}, {}, None
 
@@ -352,9 +342,8 @@ def _filled_in(entries, offered, keep_blanks=False):
             if entry.required:
                 complain(f"{entry.label} is needed.")
             elif keep_blanks:
-                # Emptying a box on a set form means clear it, which is
-                # a thing to send. On a create form it means leave it
-                # out and let the service choose.
+                # On an update form a cleared field means unset it, and
+                # is sent. On a create form it is omitted.
                 attrs[entry.name] = ""
             continue
         if entry.kind == "number":
@@ -363,9 +352,8 @@ def _filled_in(entries, offered, keep_blanks=False):
                 continue
             attrs[entry.name] = int(given)
         elif entry.kind == "choose":
-            # Checked against what was offered rather than passed along,
-            # because a select is only a suggestion: the form comes back
-            # saying whatever it was edited to say.
+            # Checked against the offered options. A select element
+            # returns whatever the form was edited to contain.
             if given not in {value for value, _ in offered.get(entry.name, ())}:
                 complain(f"{entry.label} is not one of the choices.")
                 continue
@@ -378,12 +366,11 @@ def _filled_in(entries, offered, keep_blanks=False):
 @bp.route("/projects/<project_id>/<kind>/<item_id>/update", methods=["GET", "POST"])
 @auth.login_required
 def update(project_id, kind, item_id):
-    """`openstack <kind> set`, which openstacksdk calls update_<kind>.
+    """``openstack <kind> set``, which openstacksdk calls ``update_<kind>``.
 
-    The one place the word here follows the SDK rather than the CLI:
-    `set` reads badly on a button and as an attribute. A static
-    `update` beats the `<action>` rule for POST as well as GET, so
-    pressing Stop still stops.
+    The only place this project follows the SDK's word rather than the
+    CLI's. A static ``update`` segment takes precedence over the
+    ``<action>`` rule for POST as well as GET.
     """
     resource = _kind(kind)
     if not resource.updatable:
@@ -432,7 +419,7 @@ def update(project_id, kind, item_id):
 
 
 def _as_it_stands(entries, thing):
-    """What the form shows before anybody touches it: how things are."""
+    """Return the current values, for a form that has not been submitted."""
     return {
         entry.name: "" if getattr(thing, entry.name, None) is None
         else str(getattr(thing, entry.name))
@@ -443,16 +430,15 @@ def _as_it_stands(entries, thing):
 @bp.route("/projects/<project_id>/<kind>/<item_id>/<action>", methods=["POST"])
 @auth.login_required
 def act(project_id, kind, item_id, action):
-    """`openstack <kind> <action> <id>`."""
+    """``openstack <kind> <action> <id>``."""
     resource = _kind(kind)
     doing = resource.action(action)
     if doing is None:
         flask.abort(404)
     with errors.scoped(project_id) as connection:
         errors.about(resource.label)
-        # Fetched before acted on, as the CLI resolves a name first: it
-        # gives a 404 for something that is not there, and a name to put
-        # in the message afterwards.
+        # Fetched first, as the CLI resolves a name before acting. This
+        # gives a 404 for a missing resource and a name for the message.
         found = resource.fetch(connection, item_id)
         named = found.name or item_id
         here = flask.url_for(
@@ -466,8 +452,8 @@ def act(project_id, kind, item_id, action):
             "ui.item", project_id=project_id, kind=kind, item_id=item_id
         )
         if doing.confirm and flask.request.form.get("confirmed") != doing.name:
-            # Named rather than merely ticked, so that a confirmation of
-            # one thing cannot be replayed as a confirmation of another.
+            # The confirmation names its action, so one cannot be
+            # replayed as another.
             return flask.render_template(
                 "confirm.html",
                 heading=f"{doing.label} {named}?",
@@ -489,7 +475,7 @@ def act(project_id, kind, item_id, action):
             flask.flash(doing.done.format(name=named), "done")
             gone = doing.vanishes
     if gone:
-        # There is no page for it any more.
+        # The resource no longer has a page.
         return flask.redirect(
             flask.url_for("ui.collection", project_id=project_id, kind=kind)
         )
@@ -497,14 +483,14 @@ def act(project_id, kind, item_id, action):
 
 
 def _reason(refused):
-    """The service's own words, without the wrapping the SDK adds."""
+    """Return the service's own message, without the SDK's wrapping."""
     return (getattr(refused, "details", "") or str(refused)).strip()
 
 
 @bp.route("/projects/<project_id>/<kind>/<item_id>")
 @auth.login_required
 def item(project_id, kind, item_id):
-    """`openstack <kind> show`."""
+    """``openstack <kind> show``."""
     resource = _kind(kind)
     with errors.scoped(project_id) as connection:
         # Scoping is behind us, so the service in question is now its own.
