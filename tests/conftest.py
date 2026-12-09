@@ -9,12 +9,10 @@ from stratus import csrf
 
 
 class Client(flask.testing.FlaskClient):
-    """A client whose posts carry the CSRF token, as a browser's would.
+    """Send the CSRF token with each POST, as a browser does.
 
-    The guard stays switched on for every test rather than configured
-    away, because a security control that tests never exercise is one
-    nobody notices breaking. Tests about the guard itself post their own
-    token, or none, and this leaves those alone.
+    The guard stays enabled in every test. Tests of the guard itself
+    pass ``csrf_token=False`` or supply their own token.
     """
 
     def post(self, *args, csrf_token=True, **kwargs):
@@ -38,8 +36,7 @@ class Client(flask.testing.FlaskClient):
 
 @pytest.fixture
 def app(monkeypatch):
-    # Whatever this machine's local_settings.py says about a real cloud is
-    # none of the tests' business, so point the loader at an empty file.
+    # Ignore this machine's local_settings.py.
     monkeypatch.setenv(stratus.LOCAL_SETTINGS_VARIABLE, os.devnull)
     built = stratus.create_app(
         TESTING=True,
@@ -56,13 +53,11 @@ def client(app):
     return app.test_client()
 
 
-class Thing:
-    """A stand-in for anything a listing or a show page draws.
+class FakeResource:
+    """Stand in for any resource a listing or show page renders.
 
-    Whatever nobody set reads as None, which every column and formatter
-    in the project already copes with: a joined list of None is empty, a
-    server with no image says so, a missing flavor is blank. So a kind
-    added to the registry needs no stand-in added here.
+    Unset attributes return None. Every column and formatter accepts
+    None, so a new kind in the registry needs no change here.
     """
 
     def __init__(self, **known):

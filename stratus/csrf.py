@@ -1,14 +1,12 @@
-"""A form posted from somewhere else is not a form this application sent.
+"""Cross-site request forgery protection.
 
-A browser attaches its cookies to whatever request it makes, including one
-another site provoked. So a POST arriving with a good session proves the
-browser has a session, and nothing about who drew the form. A secret the
-session knows, written into every form and checked on the way back, is
-what proves that.
+A browser sends its cookies with any request, including one that another
+site triggered. A session cookie alone therefore proves nothing about the
+origin of a form. Each form carries a token held in the session, and the
+token is checked before an unsafe method runs.
 
-`SameSite=Lax` already refuses the cross-site POST this guards against,
-but that is one header resting on one browser's reading of it, and a
-token costs almost nothing.
+``SameSite=Lax`` blocks the same attack, but depends on the browser
+honouring it. The token does not.
 """
 
 import secrets
@@ -23,7 +21,7 @@ SAFE = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 
 
 def token():
-    """The secret for this session, minted the first time a form wants it."""
+    """Return the token for this session, creating it on first use."""
     held = flask.session.get(FIELD)
     if not held:
         held = secrets.token_urlsafe(LENGTH)
@@ -32,13 +30,12 @@ def token():
 
 
 def guard():
-    """Turn away anything unsafe that cannot show the secret."""
+    """Reject an unsafe request that does not carry a valid token."""
     if flask.request.method in SAFE:
         return None
     held = flask.session.get(FIELD)
     given = flask.request.form.get(FIELD, "")
-    # compare_digest rather than ==, so that the time taken says nothing
-    # about how much of the token was right.
+    # compare_digest, so comparison time does not reveal the token.
     if not held or not secrets.compare_digest(given, held):
         return flask.render_template("stale.html"), 400
     return None

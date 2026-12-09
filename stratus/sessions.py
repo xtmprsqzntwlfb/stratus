@@ -1,16 +1,14 @@
-"""Where the token actually lives.
+"""Server-side sessions.
 
-Flask's default session signs its cookie but does not encrypt it, so
-everything inside travels in the browser in plain sight. A Keystone token
-is a bearer credential: whoever reads one can act as that user until it
-expires, with no password involved. Handing that to the browser and
-trusting nobody to look is not a boundary, it is a hope.
+Flask signs its session cookie but does not encrypt it, so anything
+stored there is readable in the browser. A Keystone token is a bearer
+credential and must not be.
 
-So the cookie carries one thing, an unguessable name, and the session it
-names stays on this side. The store below is a plain expiring dict, which
-is enough for the single process `flask run` starts and is the seam to
-replace when there is more than one of them: anything with read, write
-and drop will do, and `install` takes it.
+The cookie holds an unguessable name. The session itself is kept in a
+store on the server. ``ExpiringStore`` keeps records in memory, which
+suits a single process. ``FileStore`` keeps them in files shared by every
+worker on a host. ``install`` accepts anything with ``read``, ``write``
+and ``drop``.
 """
 
 import datetime
@@ -27,15 +25,13 @@ import flask
 import flask.sessions
 from werkzeug.datastructures import CallbackDict
 
-# Long enough not to interrupt an afternoon, short enough that a forgotten
-# browser is not a standing invitation. A record never outlives the token
-# inside it either way, whichever moment comes first.
+# A record expires at this age or with its token, whichever comes first.
 DEFAULT_LIFETIME = datetime.timedelta(hours=12)
 
-# Where the session records the moment its token stops being any use.
+# Session key holding the moment the token expires.
 EXPIRY = "expires_at"
 
-# 256 bits of name, so that guessing one is not a strategy.
+# 256 bits, so a name cannot be guessed.
 NAME_BYTES = 32
 
 
@@ -44,17 +40,17 @@ def _now():
 
 
 def _aware(moment):
-    """Keystone is not consistent about saying UTC, so say it here."""
+    """Return the moment as UTC-aware. Keystone is inconsistent here."""
     if moment.tzinfo is None:
         return moment.replace(tzinfo=datetime.timezone.utc)
     return moment
 
 
 class ExpiringStore:
-    """Session records in memory, each dropped at its own moment.
+    """Hold session records in memory, each with its own expiry.
 
-    Locked, because a threaded server reads and writes these from several
-    requests at once and a dict is not safe to resize underneath itself.
+    Access is locked, because a threaded server reads and writes records
+    from several requests at once.
     """
 
     def __init__(self):
@@ -82,9 +78,8 @@ class ExpiringStore:
             self._records.pop(name, None)
 
     def _sweep(self):
-        # Nobody comes back for an expired record, so the only chance to
-        # notice one is while passing. Cheap, and it keeps a long-running
-        # process from holding dead sessions for as long as it lives.
+        # Expired records are never read again, so they are removed in
+        # passing rather than by a timer.
         moment = _now()
         for name in [n for n, (_, when) in self._records.items() if when <= moment]:
             del self._records[name]
@@ -95,25 +90,22 @@ class ExpiringStore:
 
 
 class FileStore:
-    """Session records as files, for when one process is not enough.
+    """Hold session records as files, shared by every worker on a host.
 
-    An in-memory store is private to the process holding it, so behind
-    `gunicorn -w 4` a session would be found only by the worker that made
-    it and logging in would appear to come and go. These are shared by
-    every worker on the host, and need nothing installed to be so.
+    An in-memory store is private to one process. Behind ``gunicorn -w
+    4`` a session would be found only by the worker that created it.
 
-    The name out of the cookie never becomes a path. It is hashed first,
-    so whatever a browser sends lands on one harmless filename in this
-    directory and cannot reach outside it.
+    The name from the cookie is hashed before it is used as a filename,
+    so a browser cannot direct a read or write outside this directory.
 
-    Expiry is kept as the file's own modification time, which makes
-    sweeping a stat for each rather than a read.
+    Expiry is held as the file's modification time, so sweeping requires
+    a stat rather than a read.
     """
 
     def __init__(self, directory):
         self.directory = pathlib.Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
-        # The contents are bearer tokens. Nobody else's business.
+        # The records contain bearer tokens.
         self.directory.chmod(0o700)
 
     def _path(self, name):
@@ -127,8 +119,7 @@ class FileStore:
                 return None
             return json.loads(path.read_text())
         except (OSError, ValueError):
-            # Gone, unreadable, or half written by a worker that died.
-            # None of those is a session.
+            # Missing, unreadable, or partly written. None is a session.
             return None
 
     def write(self, name, contents, expires):
@@ -140,8 +131,8 @@ class FileStore:
             json.dump(contents, writing)
         os.chmod(temporary, 0o600)
         os.utime(temporary, (moment, moment))
-        # Renaming is atomic, so another worker reading this name sees
-        # either the record it had or this one, never half of one.
+        # Renaming is atomic, so a concurrent read sees one whole record
+        # or the other.
         os.replace(temporary, path)
 
     def drop(self, name):
@@ -151,19 +142,19 @@ class FileStore:
         moment = time.time()
         for path in self.directory.iterdir():
             if path.suffix == ".part":
-                continue  # somebody else is mid-write
+                continue  # another worker is writing
             try:
                 if path.stat().st_mtime <= moment:
                     path.unlink()
             except OSError:
-                pass  # swept by another worker in the meantime
+                pass  # another worker removed it first
 
     def __len__(self):
         return len([p for p in self.directory.iterdir() if p.suffix != ".part"])
 
 
 class Session(CallbackDict, flask.sessions.SessionMixin):
-    """A session that knows the name it answers to."""
+    """A session that knows its own name."""
 
     def __init__(self, contents=None, name=None):
         super().__init__(contents or {}, lambda _: setattr(self, "modified", True))
@@ -172,7 +163,7 @@ class Session(CallbackDict, flask.sessions.SessionMixin):
 
 
 class ServerSide(flask.sessions.SessionInterface):
-    """Keeps the session here and gives the browser only its name."""
+    """Keep the session on the server and send the browser its name."""
 
     session_class = Session
 
@@ -185,9 +176,8 @@ class ServerSide(flask.sessions.SessionInterface):
             contents = self.store.read(name)
             if contents is not None:
                 return self.session_class(contents, name=name)
-        # No cookie, or a name nothing answers to any more. Either way
-        # this is a new session, and the name the browser offered is not
-        # adopted: a name it chose is a name somebody else could choose.
+        # No cookie, or an unrecognised name. Either way this is a new
+        # session. The name the browser supplied is not reused.
         return self.session_class()
 
     def save_session(self, app, session, response):
@@ -212,9 +202,8 @@ class ServerSide(flask.sessions.SessionInterface):
             return
 
         if not session.modified:
-            # Nothing changed, and the record already has an absolute
-            # expiry, so there is nothing to write and no cookie to
-            # re-send. Keeps Set-Cookie off every stylesheet.
+            # Unchanged, and the record already has an absolute expiry,
+            # so there is nothing to write.
             return
 
         if session.name is None:
@@ -225,7 +214,7 @@ class ServerSide(flask.sessions.SessionInterface):
         response.vary.add("Cookie")
 
     def expiry_of(self, app, session):
-        """The earlier of the configured lifetime and the token's own end."""
+        """Return the earlier of the configured lifetime and token expiry."""
         lifetime = _now() + app.permanent_session_lifetime
         stamped = session.get(EXPIRY)
         if not stamped:
@@ -238,10 +227,10 @@ def install(app, store=None):
 
 
 def chosen(app):
-    """The store a deployment asked for.
+    """Return the store the configuration asks for.
 
-    A path means files, shared by every worker on the host. Nothing means
-    memory, which is right for one process and wrong for two.
+    A path selects ``FileStore``. No path selects ``ExpiringStore``,
+    which suits one process only.
     """
     directory = app.config.get("SESSION_STORE_PATH")
     return FileStore(directory) if directory else ExpiringStore()
@@ -252,24 +241,22 @@ def _store():
 
 
 def renew():
-    """Start answering to a new name, forgetting the old one.
+    """Give the session a new name and discard the old record.
 
-    Called when someone logs in. Without it, a name planted in the
-    browser beforehand would still be the name the session answers to
-    afterwards, which is the whole of session fixation.
+    Called on login, to prevent session fixation.
     """
     session = flask.session
     if getattr(session, "name", None):
         _store().drop(session.name)
-    # Emptied as well as renamed: nothing from before a login has any
-    # business surviving it, the CSRF token for that session included.
+    # Emptied as well as renamed. Nothing survives a login, including
+    # the CSRF token.
     session.clear()
     session.name = None
     session.modified = True
 
 
 def destroy():
-    """Forget the session here, not just in the browser."""
+    """Discard the session on the server as well as in the browser."""
     session = flask.session
     if getattr(session, "name", None):
         _store().drop(session.name)

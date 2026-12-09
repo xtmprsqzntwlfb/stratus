@@ -1,10 +1,9 @@
-"""Turning a resource into the rows and pairs a page prints.
+"""Render a resource as the rows of a listing or the pairs of a show page.
 
-Nothing here knows what a server or a volume is. It knows that the CLI
-labels a field one way and openstacksdk names it another, that a listing
-is rows and a show page is pairs, and that a value meant for a terminal
-needs a little work before it is meant for a browser. What to print, and
-of what, is declared next door in resources.py.
+Nothing here is specific to a kind of resource. It handles the difference
+between the CLI's label for a field and the openstacksdk attribute name,
+and converts values for display. What each kind prints is declared in
+resources.py.
 """
 
 import typing

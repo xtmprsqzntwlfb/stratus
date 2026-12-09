@@ -23,7 +23,7 @@ import pytest
 
 from stratus import auth, resources
 
-from .conftest import Thing
+from .conftest import FakeResource
 
 MINE = "proj-a"
 THEIRS = "proj-b"
@@ -67,7 +67,7 @@ ROUTE_IDS = [name for name, _, _ in ROUTES]
 
 def listed(kind, project):
     """Something a listing can render, belonging to one project."""
-    return Thing(
+    return FakeResource(
         id=f"{kind}-{project}",
         name=f"{kind}-of-{project}",
         status="ACTIVE",
@@ -76,7 +76,7 @@ def listed(kind, project):
 
 
 def shown(kind, project):
-    return Thing(id=f"{kind}-{project}", name=f"{kind}-of-{project}", is_public=True)
+    return FakeResource(id=f"{kind}-{project}", name=f"{kind}-of-{project}", is_public=True)
 
 
 def a_project(identifier):

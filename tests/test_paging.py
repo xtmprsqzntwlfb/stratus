@@ -8,7 +8,7 @@ import pytest
 
 from stratus import auth, resources
 
-from .conftest import Thing
+from .conftest import FakeResource
 
 PROJECT = "54766a28ae56492591852dc1b53e9b66"
 LOGGED_IN = {
@@ -27,7 +27,7 @@ def index_call(kind):
 
 
 def a_row(kind, n):
-    return Thing(
+    return FakeResource(
         id=f"id-{n:03}", name=f"thing-{n:03}", status="ACTIVE", is_public=True
     )
 
