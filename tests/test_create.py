@@ -36,6 +36,9 @@ CHOICES = {
     "flavor_id": ("flavor-1", "m1.nano"),
     "image_id": ("image-1", "cirros"),
     "networks": ("network-1", "shared"),
+    "network_id": ("network-1", "shared"),
+    "floating_network_id": ("network-1", "shared"),
+    "ip_version": ("4", "4"),
 }
 
 
@@ -72,6 +75,7 @@ def cloud(client):
 
     connection.compute.flavors.return_value = offering("flavor_id")
     connection.image.images.return_value = offering("image_id")
+    # Three picker fields draw on the same call.
     connection.network.networks.return_value = offering("networks")
 
     made = mock.MagicMock()
@@ -218,7 +222,11 @@ class TestPickers:
 
     def test_the_choices_come_from_the_cloud(self, client, cloud):
         page = client.get(form_at("servers")).get_data(as_text=True)
-        for value, label in CHOICES.values():
+        pickers = [e for e in resources.CATALOGUE["servers"].create_form
+                   if e.kind == "choose"]
+        assert pickers
+        for entry in pickers:
+            value, label = CHOICES[entry.name]
             assert f'value="{value}"' in page
             assert f">{label}</option>" in page
 
@@ -267,3 +275,50 @@ class TestPickers:
         page = response.get_data(as_text=True)
         assert "Shown without the image list" in page
         assert f'value="{CHOICES["flavor_id"][0]}"' in page  # the rest still work
+
+
+class TestNeutronCreates:
+    """Subnets, ports and floating IPs, which need a network chosen."""
+
+    def test_a_subnet_sends_the_version_as_a_number(self, client, cloud):
+        """The form returns strings; neutron wants an integer."""
+        client.post(form_at("subnets"), data=enough_for("subnets"))
+        assert cloud.network.create_subnet.call_args.kwargs["ip_version"] == 4
+
+    def test_the_version_picker_offers_both(self, client, cloud):
+        page = client.get(form_at("subnets")).get_data(as_text=True)
+        assert '<option value="4"' in page
+        assert '<option value="6"' in page
+
+    def test_a_version_nobody_offered_is_refused(self, client, cloud):
+        filled = dict(enough_for("subnets"), ip_version="5")
+        response = client.post(form_at("subnets"), data=filled)
+        assert "not one of the choices" in response.get_data(as_text=True)
+        cloud.network.create_subnet.assert_not_called()
+
+    def test_a_subnet_needs_a_range(self, client, cloud):
+        filled = dict(enough_for("subnets"), cidr="")
+        response = client.post(form_at("subnets"), data=filled)
+        assert "Subnet range is needed" in response.get_data(as_text=True)
+        cloud.network.create_subnet.assert_not_called()
+
+    def test_a_port_belongs_to_a_network(self, client, cloud):
+        client.post(form_at("ports"), data=enough_for("ports"))
+        assert cloud.network.create_port.call_args.kwargs["network_id"] == (
+            CHOICES["network_id"][0]
+        )
+
+    def test_a_floating_ip_asks_only_for_a_network(self, client, cloud):
+        """It has no name, so the form has nothing else to require."""
+        required = [
+            e.name
+            for e in resources.CATALOGUE["floating-ips"].create_form
+            if e.required
+        ]
+        assert required == ["floating_network_id"]
+
+    def test_and_allocates_from_the_one_chosen(self, client, cloud):
+        client.post(form_at("floating-ips"), data=enough_for("floating-ips"))
+        assert cloud.network.create_ip.call_args.kwargs[
+            "floating_network_id"
+        ] == CHOICES["floating_network_id"][0]

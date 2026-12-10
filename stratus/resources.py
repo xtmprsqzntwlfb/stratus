@@ -528,6 +528,11 @@ def images_to_choose(connection):
     )
 
 
+def ip_versions(connection):
+    """Return the IP versions a subnet may use. The CLI defaults to 4."""
+    return [("4", "4"), ("6", "6")]
+
+
 def networks_to_choose(connection):
     return [(n.id, n.name) for n in connection.network.networks()]
 
@@ -816,6 +821,33 @@ CATALOGUE = {
         ),
         Resource(
             slug="subnets",
+            create_form=(
+                Entry("name", "Name", required=True),
+                Entry(
+                    "network_id",
+                    "Network",
+                    kind="choose",
+                    required=True,
+                    options=networks_to_choose,
+                ),
+                Entry(
+                    "cidr",
+                    "Subnet range",
+                    required=True,
+                    hint="192.168.0.0/24",
+                ),
+                Entry(
+                    "ip_version",
+                    "IP version",
+                    kind="choose",
+                    required=True,
+                    options=ip_versions,
+                    shape=int,
+                ),
+            ),
+            create=lambda connection, **attrs: connection.network.create_subnet(
+                **attrs
+            ),
             heading="Subnets",
             service="network",
             filters=(Filter("name", "Name"),),
@@ -846,6 +878,20 @@ CATALOGUE = {
         ),
         Resource(
             slug="ports",
+            create_form=(
+                Entry("name", "Name", required=True),
+                Entry(
+                    "network_id",
+                    "Network",
+                    kind="choose",
+                    required=True,
+                    options=networks_to_choose,
+                ),
+                Entry("description", "Description"),
+            ),
+            create=lambda connection, **attrs: connection.network.create_port(
+                **attrs
+            ),
             heading="Ports",
             service="network",
             filters=(Filter("name", "Name"), Filter("status", "Status")),
@@ -877,6 +923,21 @@ CATALOGUE = {
         ),
         Resource(
             slug="floating-ips",
+            # A floating IP has no name. The CLI takes the network it
+            # comes from as its only required argument.
+            create_form=(
+                Entry(
+                    "floating_network_id",
+                    "Network",
+                    kind="choose",
+                    required=True,
+                    options=networks_to_choose,
+                ),
+                Entry("description", "Description"),
+            ),
+            create=lambda connection, **attrs: connection.network.create_ip(
+                **attrs
+            ),
             heading="Floating IPs",
             service="network",
             # A floating IP has no name, so none of the usual filters.

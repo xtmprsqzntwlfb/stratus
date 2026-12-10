@@ -180,9 +180,10 @@ carries a button for each.
 | Kind | Operations |
 | --- | --- |
 | Servers | create, update, delete, start, stop, reboot |
-| Networks, volumes | create, update, delete |
-| Security groups, keypairs | create, delete, and update where the CLI has it |
-| Images, flavors, subnets, ports, floating IPs | update, delete |
+| Networks, volumes, subnets, ports, security groups | create, update, delete |
+| Floating IPs | create, update, delete |
+| Keypairs | create, delete. The CLI has no `keypair set` |
+| Images, flavors | update, delete. Creating either needs more than a form |
 
 Each operation is a POST to `/projects/<id>/<kind>/<id>/<action>`. As the
 CLI resolves a name before acting, the resource is fetched first, so a
@@ -212,6 +213,10 @@ Kinds the CLI can create declare a form, and the listing carries a Create
 link. A field whose value is an id is a picker filled from the cloud. The
 submitted value is checked against the options offered, because a select
 element returns whatever the form was edited to contain.
+
+A floating IP has no name, so its form asks only for the network to
+allocate from, which is the CLI's one required argument. A subnet asks for
+an IP version as well as a range, as the CLI does, defaulting to neither.
 
 `openstack <kind> set`, which the SDK calls `update_<kind>`, uses the same
 form, opened with the current values. Each kind declares what its own
