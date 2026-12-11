@@ -182,8 +182,9 @@ carries a button for each.
 | Servers | create, update, delete, start, stop, reboot |
 | Networks, volumes, subnets, ports, security groups | create, update, delete |
 | Floating IPs | create, update, delete |
+| Flavors | create, update, delete |
+| Images | create, update, delete, import from URL |
 | Keypairs | create, delete. The CLI has no `keypair set` |
-| Images, flavors | update, delete. Creating either needs more than a form |
 
 Each operation is a POST to `/projects/<id>/<kind>/<id>/<action>`. As the
 CLI resolves a name before acting, the resource is fetched first, so a
@@ -225,6 +226,12 @@ image, a description alone for a flavor.
 
 A cleared field on an update form means unset, and is sent as an empty
 value. A cleared field on a create form is omitted.
+
+An action may ask for values before it runs, on a form of its own.
+`openstack image import --method web-download --uri` is the only one so
+far. Creating an image makes a queued record holding no data, as
+`image create` without `--file` does; importing then has glance fetch the
+data from a URL. No image data passes through this application.
 
 A value the form can reject does not reach the cloud. A missing required
 field, or a size that is not a whole number, returns to the form with

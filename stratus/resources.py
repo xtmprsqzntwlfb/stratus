@@ -375,6 +375,8 @@ class Action(typing.NamedTuple):
     label: str  # the button text
     perform: typing.Any  # connection, identifier -> None
     done: str  # message on success, formatted with {name}
+    # Values to collect before the action runs, as a create form does.
+    form: tuple = ()
     # Set on an operation that cannot be undone, to the question to ask.
     # The CLI does not confirm, but a button is easier to press by
     # accident than a command is to type.
@@ -395,6 +397,9 @@ class Entry(typing.NamedTuple):
     kind: str = "text"  # text, number, or choose
     required: bool = False
     hint: str = ""
+    # Smallest accepted value for a number. A flavor disk of 0 is legal
+    # and means the image's own size.
+    minimum: int = 1
     # For a choose: connection -> [(value, label)].
     options: typing.Any = None
     # Converts the chosen value into what the service expects.
@@ -528,6 +533,22 @@ def images_to_choose(connection):
     )
 
 
+def disk_formats(connection):
+    """Return the disk formats glance accepts."""
+    return [
+        (f, f)
+        for f in (
+            "raw", "qcow2", "vhd", "vhdx", "vmdk", "vdi",
+            "iso", "ploop", "ami", "ari", "aki",
+        )
+    ]
+
+
+def container_formats(connection):
+    """Return the container formats glance accepts."""
+    return [(f, f) for f in ("bare", "ovf", "ova", "docker", "ami", "ari", "aki")]
+
+
 def ip_versions(connection):
     """Return the IP versions a subnet may use. The CLI defaults to 4."""
     return [("4", "4"), ("6", "6")]
@@ -546,7 +567,9 @@ def deletion(remove, caution):
     return Action(
         "delete",
         "Delete",
-        remove,
+        # Actions are called with the collected values, of which a
+        # delete has none.
+        lambda connection, name, **_: remove(connection, name),
         "Deleting {name}.",
         confirm=caution + " This cannot be undone.",
         vanishes=True,
@@ -599,13 +622,17 @@ CATALOGUE = {
                 Action(
                     "start",
                     "Start",
-                    lambda connection, name: connection.compute.start_server(name),
+                    lambda connection, name, **_: connection.compute.start_server(
+                        name
+                    ),
                     "Starting {name}.",
                 ),
                 Action(
                     "stop",
                     "Stop",
-                    lambda connection, name: connection.compute.stop_server(name),
+                    lambda connection, name, **_: connection.compute.stop_server(
+                        name
+                    ),
                     "Stopping {name}.",
                 ),
                 Action(
@@ -613,7 +640,7 @@ CATALOGUE = {
                     # is told --hard.
                     "reboot",
                     "Reboot",
-                    lambda connection, name: connection.compute.reboot_server(
+                    lambda connection, name, **_: connection.compute.reboot_server(
                         name, "SOFT"
                     ),
                     "Rebooting {name}.",
@@ -635,9 +662,36 @@ CATALOGUE = {
         ),
         Resource(
             slug="images",
+            # `openstack image create` without --file makes a queued image
+            # holding no data. `image import` then fetches the data.
+            create_form=(
+                Entry("name", "Name", required=True),
+                Entry("disk_format", "Disk format", kind="choose",
+                      required=True, options=disk_formats),
+                Entry("container_format", "Container format", kind="choose",
+                      required=True, options=container_formats),
+            ),
+            create=lambda connection, **attrs: connection.image.create_image(
+                **attrs
+            ),
             update_form=(Entry("name", "Name", required=True),),
             update=lambda connection, identifier, **attrs: connection.image.update_image(identifier, **attrs),
             actions=(
+                Action(
+                    # `openstack image import --method web-download --uri`.
+                    # Glance fetches the data itself, so no upload passes
+                    # through this application.
+                    "import",
+                    "Import from URL",
+                    lambda connection, name, **attrs: connection.image.import_image(
+                        name, method="web-download", uri=attrs["uri"]
+                    ),
+                    "Importing {name}.",
+                    form=(
+                        Entry("uri", "URL", required=True,
+                              hint="https://example.com/cirros.img"),
+                    ),
+                ),
                 deletion(
                     lambda connection, name: connection.image.delete_image(name),
                     "{name} will be deleted. Servers already built from it keep running, but nothing new can be built from it.",
@@ -690,6 +744,18 @@ CATALOGUE = {
         ),
         Resource(
             slug="flavors",
+            create_form=(
+                Entry("name", "Name", required=True),
+                Entry("ram", "RAM in MB", kind="number", required=True,
+                      hint="256"),
+                # The CLI defaults this to 0, which means the image's size.
+                Entry("disk", "Disk in GB", kind="number", required=True,
+                      minimum=0, hint="0"),
+                Entry("vcpus", "VCPUs", kind="number", required=True, hint="1"),
+            ),
+            create=lambda connection, **attrs: connection.compute.create_flavor(
+                **attrs
+            ),
             update_form=(Entry("description", "Description"),),
             update=lambda connection, identifier, **attrs: connection.compute.update_flavor(identifier, **attrs),
             actions=(

@@ -11,6 +11,7 @@
 
 <form class="login" method="post" action="{{ action }}">
   {% include "csrf.html" %}
+  {% if filled %}<input type="hidden" name="filled" value="{{ filled }}">{% endif %}
   {% for entry in entries %}
   <label for="new-{{ entry.name }}">
     {{ entry.label }}{% if not entry.required %} <span class="why">optional</span>{% endif %}

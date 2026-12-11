@@ -172,4 +172,6 @@ def test_a_kind_cannot_be_set_in_ways_it_does_not_declare(client, cloud):
 def test_stopping_a_server_still_works(client, cloud):
     """`set` is a static segment beside the <action> rule. Both must route."""
     assert client.post(f"/projects/{PROJECT}/servers/an-id/stop").status_code == 302
-    cloud.compute.stop_server.assert_called_once_with("an-id")
+    cloud.compute.stop_server.assert_called_once_with(
+        cloud.compute.get_server.return_value
+    )

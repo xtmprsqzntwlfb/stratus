@@ -347,8 +347,11 @@ def _filled_in(entries, offered, keep_blanks=False):
                 attrs[entry.name] = ""
             continue
         if entry.kind == "number":
-            if not given.isdigit() or int(given) < 1:
-                complain(f"{entry.label} has to be a whole number above zero.")
+            if not given.isdigit() or int(given) < entry.minimum:
+                complain(
+                    f"{entry.label} has to be a whole number, "
+                    f"{entry.minimum} or more."
+                )
                 continue
             attrs[entry.name] = int(given)
         elif entry.kind == "choose":
@@ -441,6 +444,18 @@ def act(project_id, kind, item_id, action):
         # gives a 404 for a missing resource and a name for the message.
         found = resource.fetch(connection, item_id)
         named = found.name or item_id
+        asked, attrs, wrong = {}, {}, None
+        offered = _choices(doing.form, connection)
+        if doing.form:
+            if flask.request.form.get("filled") != doing.name:
+                # The action wants values first, as `image import` wants
+                # a URL. Collected on a form of its own.
+                return _ask_for(doing, resource, project_id, item_id, named,
+                                connection, offered, {}, None)
+            asked, attrs, wrong = _filled_in(doing.form, offered)
+            if wrong is not None:
+                return _ask_for(doing, resource, project_id, item_id, named,
+                                connection, offered, asked, wrong)
         here = flask.url_for(
             "ui.act",
             project_id=project_id,
@@ -466,7 +481,11 @@ def act(project_id, kind, item_id, action):
             )
         gone = False
         try:
-            doing.perform(connection, item_id)
+            # The fetched resource rather than its id, as the CLI passes
+            # the object it resolved. Some SDK calls read attributes off
+            # it: import_image needs the image's disk and container
+            # formats.
+            doing.perform(connection, found, **attrs)
         except openstack.exceptions.HttpException as refused:
             if refused.status_code not in REFUSALS:
                 raise
@@ -480,6 +499,31 @@ def act(project_id, kind, item_id, action):
             flask.url_for("ui.collection", project_id=project_id, kind=kind)
         )
     return flask.redirect(back)
+
+
+def _ask_for(doing, resource, project_id, item_id, named, connection,
+             offered, values, wrong):
+    """Render the form an action needs before it can run."""
+    return flask.render_template(
+        "form.html",
+        heading=f"{doing.label}: {named}",
+        entries=doing.form,
+        label=doing.label,
+        action=flask.url_for(
+            "ui.act",
+            project_id=project_id,
+            kind=resource.slug,
+            item_id=item_id,
+            action=doing.name,
+        ),
+        values=values,
+        offered=offered,
+        wrong=wrong,
+        filled=doing.name,
+        crumbs=_crumbs(project_id, connection, resource),
+        project_id=project_id,
+        kind=resource.slug,
+    )
 
 
 def _reason(refused):

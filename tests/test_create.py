@@ -39,6 +39,8 @@ CHOICES = {
     "network_id": ("network-1", "shared"),
     "floating_network_id": ("network-1", "shared"),
     "ip_version": ("4", "4"),
+    "disk_format": ("raw", "raw"),
+    "container_format": ("bare", "bare"),
 }
 
 
@@ -100,15 +102,27 @@ class TestWhichKindsOfferIt:
         page = client.get(f"/projects/{PROJECT}/{kind}").get_data(as_text=True)
         assert f'href="{form_at(kind)}"' in page
 
-    @pytest.mark.parametrize("kind", NOT_CREATABLE)
-    def test_a_kind_that_cannot_be_made_offers_nothing(self, client, cloud, kind):
-        page = client.get(f"/projects/{PROJECT}/{kind}").get_data(as_text=True)
-        assert f'href="{form_at(kind)}"' not in page
+    def test_a_kind_that_cannot_be_made_offers_nothing(self, client, cloud):
+        """Checked against a kind made for it, so the registry may change."""
+        plain = resources.CATALOGUE["images"]._replace(
+            slug="uncreatable", create_form=(), create=None
+        )
+        with mock.patch.dict(
+            resources.CATALOGUE, {"uncreatable": plain}
+        ):
+            assert not plain.creatable
+            page = client.get(f"/projects/{PROJECT}/uncreatable").get_data(
+                as_text=True
+            )
+            assert f'href="{form_at("uncreatable")}"' not in page
+            assert client.get(form_at("uncreatable")).status_code == 404
+            assert client.post(
+                form_at("uncreatable"), data={"name": "x"}
+            ).status_code == 404
 
-    @pytest.mark.parametrize("kind", NOT_CREATABLE)
-    def test_and_its_form_is_not_there_either(self, client, cloud, kind):
-        assert client.get(form_at(kind)).status_code == 404
-        assert client.post(form_at(kind), data={"name": "x"}).status_code == 404
+    def test_every_kind_here_can_be_created(self):
+        """True today. The test above does not depend on it."""
+        assert not NOT_CREATABLE
 
     def test_new_does_not_shadow_a_thing(self, client, cloud):
         """The static segment wins, so ids still reach the show page."""
@@ -322,3 +336,29 @@ class TestNeutronCreates:
         assert cloud.network.create_ip.call_args.kwargs[
             "floating_network_id"
         ] == CHOICES["floating_network_id"][0]
+
+
+class TestFlavorsAndImages:
+    def test_a_flavor_disk_of_zero_is_allowed(self, client, cloud):
+        """The CLI defaults --disk to 0, meaning the image's own size."""
+        client.post(
+            form_at("flavors"),
+            data={"name": "tiny", "ram": "256", "disk": "0", "vcpus": "1"},
+        )
+        assert cloud.compute.create_flavor.call_args.kwargs["disk"] == 0
+
+    def test_but_a_flavor_ram_of_zero_is_not(self, client, cloud):
+        response = client.post(
+            form_at("flavors"),
+            data={"name": "tiny", "ram": "0", "disk": "0", "vcpus": "1"},
+        )
+        assert "1 or more" in response.get_data(as_text=True)
+        cloud.compute.create_flavor.assert_not_called()
+
+    def test_an_image_is_created_without_data(self, client, cloud):
+        """`image create` with no --file makes a queued image."""
+        client.post(form_at("images"), data=enough_for("images"))
+        sent = cloud.image.create_image.call_args.kwargs
+        assert sent["disk_format"] == "raw"
+        assert sent["container_format"] == "bare"
+        assert "file" not in sent and "data" not in sent

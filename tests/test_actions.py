@@ -57,7 +57,9 @@ class TestTheGuard:
 
     def test_the_right_token_gets_through(self, client, cloud):
         assert client.post(url("stop")).status_code == 302
-        cloud.compute.stop_server.assert_called_once_with(SERVER)
+        cloud.compute.stop_server.assert_called_once_with(
+            cloud.compute.get_server.return_value
+        )
 
     def test_logging_out_needs_one_as_well(self, client, cloud):
         assert client.post("/logout", csrf_token=False).status_code == 400
@@ -228,7 +230,9 @@ class TestWhatCannotBeUndone:
 
     def test_answering_it_does_the_thing(self, client, cloud, verb):
         client.post(url(verb), data={"confirmed": verb})
-        getattr(cloud.compute, f"{verb}_server").assert_called_once_with(SERVER)
+        getattr(cloud.compute, f"{verb}_server").assert_called_once_with(
+            cloud.compute.get_server.return_value
+        )
 
     def test_a_confirmation_of_something_else_does_not_count(
         self, client, cloud, verb
@@ -410,8 +414,10 @@ class TestEveryKindDeletesAlike:
         client.post(
             url("delete", kind=kind, item="an-id"), data={"confirmed": "delete"}
         )
+        # The fetched resource, not its id.
+        fetched = operator.attrgetter(fetch_call(kind))(any_cloud).return_value
         operator.attrgetter(delete_call(kind))(any_cloud).assert_called_once_with(
-            "an-id"
+            fetched
         )
 
     def test_afterwards_you_land_on_the_listing(self, client, any_cloud, kind):
@@ -432,3 +438,60 @@ class TestEveryKindDeletesAlike:
         )
         assert response.status_code == 400
         operator.attrgetter(delete_call(kind))(any_cloud).assert_not_called()
+
+
+class TestAnActionThatAsksForSomething:
+    """`openstack image import --method web-download --uri`."""
+
+    IMAGE = "/projects/" + PROJECT + "/images/an-id"
+
+    @pytest.fixture
+    def glance(self, client, cloud):
+        found = mock.MagicMock()
+        found.id, found.name = "an-id", "cirros"
+        found.to_dict.return_value = {"id": "an-id", "name": "cirros"}
+        cloud.image.get_image.return_value = found
+        return cloud
+
+    def test_it_asks_for_the_url_first(self, client, glance):
+        response = client.post(f"{self.IMAGE}/import")
+        assert response.status_code == 200
+        assert 'name="uri"' in response.get_data(as_text=True)
+        glance.image.import_image.assert_not_called()
+
+    def test_a_missing_url_comes_back_to_the_form(self, client, glance):
+        response = client.post(f"{self.IMAGE}/import", data={"filled": "import"})
+        assert "URL is needed" in response.get_data(as_text=True)
+        glance.image.import_image.assert_not_called()
+
+    def test_the_url_reaches_glance(self, client, glance):
+        client.post(
+            f"{self.IMAGE}/import",
+            data={"filled": "import", "uri": "https://example.com/cirros.img"},
+        )
+        glance.image.import_image.assert_called_once_with(
+            glance.image.get_image.return_value,
+            method="web-download",
+            uri="https://example.com/cirros.img",
+        )
+
+    def test_no_file_passes_through_this_application(self, client, glance):
+        """Glance fetches the data. Nothing is uploaded here."""
+        entries = [e.name for e in resources.CATALOGUE["images"].action("import").form]
+        assert entries == ["uri"]
+
+    def test_it_needs_a_token_like_any_other_action(self, client, glance):
+        response = client.post(
+            f"{self.IMAGE}/import",
+            data={"filled": "import", "uri": "https://example.com/x.img"},
+            csrf_token=False,
+        )
+        assert response.status_code == 400
+        glance.image.import_image.assert_not_called()
+
+    def test_afterwards_you_land_back_on_the_image(self, client, glance):
+        response = client.post(
+            f"{self.IMAGE}/import",
+            data={"filled": "import", "uri": "https://example.com/x.img"},
+        )
+        assert response.headers["Location"] == self.IMAGE
