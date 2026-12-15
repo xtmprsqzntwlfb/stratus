@@ -10,6 +10,10 @@
 <form class="actions" method="post" action="{{ action }}">
   {% include "csrf.html" %}
   <input type="hidden" name="confirmed" value="{{ verb }}">
+  {% if filled %}<input type="hidden" name="filled" value="{{ filled }}">{% endif %}
+  {% for name, value in (carried or {}).items() %}
+  <input type="hidden" name="{{ name }}" value="{{ value }}">
+  {% endfor %}
   <button type="submit" class="dangerous">{{ label }}</button>
   <a class="clear" href="{{ back }}">Cancel</a>
 </form>

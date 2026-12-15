@@ -233,6 +233,11 @@ far. Creating an image makes a queued record holding no data, as
 `image create` without `--file` does; importing then has glance fetch the
 data from a URL. No image data passes through this application.
 
+The record is created through the SDK's resource layer rather than
+`create_image`. That convenience method tests the submitted name against
+the filesystem when no file is given, and uploads the file if one is
+there, so an image named `/etc/passwd` would read that file.
+
 A value the form can reject does not reach the cloud. A missing required
 field, or a size that is not a whole number, returns to the form with
 everything else that was entered.

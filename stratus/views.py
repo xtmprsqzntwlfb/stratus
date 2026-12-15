@@ -253,6 +253,26 @@ def _one_page(resource, connection, query):
 # is already running. The CLI prints the reason and stops.
 REFUSALS = (400, 409)
 
+# The SDK refuses some requests before sending them, and these carry no
+# status code: importing an image that has no disk or container format,
+# for one. They concern the resource, not this application.
+REFUSED_OUTRIGHT = (
+    openstack.exceptions.InvalidRequest,
+    openstack.exceptions.DuplicateResource,
+)
+
+
+def _refusal(failure):
+    """Return the message if this is a refusal, otherwise None."""
+    if isinstance(failure, REFUSED_OUTRIGHT):
+        return str(failure).strip()
+    if (
+        isinstance(failure, openstack.exceptions.HttpException)
+        and failure.status_code in REFUSALS
+    ):
+        return _reason(failure)
+    return None
+
 
 @bp.route("/projects/<project_id>/<kind>/create", methods=["GET", "POST"])
 @auth.login_required
@@ -274,10 +294,10 @@ def create(project_id, kind):
             if wrong is None:
                 try:
                     made = resource.create(connection, **attrs)
-                except openstack.exceptions.HttpException as refused:
-                    if refused.status_code not in REFUSALS:
+                except openstack.exceptions.SDKException as failure:
+                    wrong = _refusal(failure)
+                    if wrong is None:
                         raise
-                    wrong = _reason(refused)
                 else:
                     flask.flash(f"Creating {made.name or made.id}.", "done")
                     return flask.redirect(
@@ -347,7 +367,7 @@ def _filled_in(entries, offered, keep_blanks=False):
                 attrs[entry.name] = ""
             continue
         if entry.kind == "number":
-            if not given.isdigit() or int(given) < entry.minimum:
+            if not given.isdecimal() or int(given) < entry.minimum:
                 complain(
                     f"{entry.label} has to be a whole number, "
                     f"{entry.minimum} or more."
@@ -390,10 +410,10 @@ def update(project_id, kind, item_id):
             if wrong is None:
                 try:
                     resource.update(connection, item_id, **attrs)
-                except openstack.exceptions.HttpException as refused:
-                    if refused.status_code not in REFUSALS:
+                except openstack.exceptions.SDKException as failure:
+                    wrong = _refusal(failure)
+                    if wrong is None:
                         raise
-                    wrong = _reason(refused)
                 else:
                     flask.flash(f"Updating {found.name or item_id}.", "done")
                     return flask.redirect(
@@ -467,6 +487,9 @@ def act(project_id, kind, item_id, action):
             "ui.item", project_id=project_id, kind=kind, item_id=item_id
         )
         if doing.confirm and flask.request.form.get("confirmed") != doing.name:
+            # Values already collected travel through the question, so an
+            # action that both asks and confirms does not lose them and
+            # send the reader back round.
             # The confirmation names its action, so one cannot be
             # replayed as another.
             return flask.render_template(
@@ -477,6 +500,8 @@ def act(project_id, kind, item_id, action):
                 label=doing.label,
                 action=here,
                 back=back,
+                carried=asked,
+                filled=doing.name if doing.form else "",
                 crumbs=_crumbs(project_id, connection, resource),
             )
         gone = False
@@ -486,10 +511,11 @@ def act(project_id, kind, item_id, action):
             # it: import_image needs the image's disk and container
             # formats.
             doing.perform(connection, found, **attrs)
-        except openstack.exceptions.HttpException as refused:
-            if refused.status_code not in REFUSALS:
+        except openstack.exceptions.SDKException as failure:
+            said = _refusal(failure)
+            if said is None:
                 raise
-            flask.flash(f"{doing.label} was refused: {_reason(refused)}", "error")
+            flask.flash(f"{doing.label} was refused: {said}", "error")
         else:
             flask.flash(doing.done.format(name=named), "done")
             gone = doing.vanishes

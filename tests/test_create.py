@@ -358,7 +358,36 @@ class TestFlavorsAndImages:
     def test_an_image_is_created_without_data(self, client, cloud):
         """`image create` with no --file makes a queued image."""
         client.post(form_at("images"), data=enough_for("images"))
-        sent = cloud.image.create_image.call_args.kwargs
+        sent = cloud.image._create.call_args.kwargs
         assert sent["disk_format"] == "raw"
         assert sent["container_format"] == "bare"
         assert "file" not in sent and "data" not in sent
+
+    def test_the_cloud_layer_create_is_not_used(self, client, cloud):
+        """It treats the submitted name as a path and uploads that file."""
+        client.post(form_at("images"), data=enough_for("images"))
+        cloud.image.create_image.assert_not_called()
+
+    def test_a_name_that_is_a_path_is_just_a_name(self, client, cloud):
+        client.post(
+            form_at("images"),
+            data=dict(enough_for("images"), name="/etc/hostname"),
+        )
+        cloud.image.create_image.assert_not_called()
+        assert cloud.image._create.call_args.kwargs["name"] == "/etc/hostname"
+
+
+class TestNumbersThatLookLikeNumbers:
+    def test_a_superscript_is_not_a_size(self, client, cloud):
+        """str.isdigit() accepts characters int() rejects."""
+        assert "²".isdigit() and not "²".isdecimal()
+        response = client.post(
+            form_at("volumes"), data={"name": "v", "size": "²"}
+        )
+        assert response.status_code == 200
+        assert "whole number" in response.get_data(as_text=True)
+        cloud.block_storage.create_volume.assert_not_called()
+
+    def test_an_ordinary_number_still_works(self, client, cloud):
+        client.post(form_at("volumes"), data={"name": "v", "size": "7"})
+        assert cloud.block_storage.create_volume.call_args.kwargs["size"] == 7

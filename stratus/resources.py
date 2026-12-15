@@ -12,6 +12,7 @@ OpenStack. This module is arranged by service.
 import typing
 
 import os_service_types
+from openstack.image.v2.image import Image
 
 from . import errors
 from .fields import Column, containers_in, fields_of, readable, rendered
@@ -558,6 +559,22 @@ def networks_to_choose(connection):
     return [(n.id, n.name) for n in connection.network.networks()]
 
 
+def queued_image(connection, **attrs):
+    """Create an image record holding no data.
+
+    Not ``connection.image.create_image``. That is the cloud layer, which
+    with no file given tests the submitted name against the filesystem
+    and uploads the file if one is there, so a name of ``/etc/passwd``
+    reads that file. It also looks the name up first, which raises
+    DuplicateResource when two images already share it, a thing glance
+    permits.
+
+    ``_create`` is what every other ``create_<kind>`` in the SDK calls,
+    and it creates the record and nothing else.
+    """
+    return connection.image._create(Image, **attrs)
+
+
 def deletion(remove, caution):
     """Build the delete action, which every kind has.
 
@@ -671,9 +688,7 @@ CATALOGUE = {
                 Entry("container_format", "Container format", kind="choose",
                       required=True, options=container_formats),
             ),
-            create=lambda connection, **attrs: connection.image.create_image(
-                **attrs
-            ),
+            create=lambda connection, **attrs: queued_image(connection, **attrs),
             update_form=(Entry("name", "Name", required=True),),
             update=lambda connection, identifier, **attrs: connection.image.update_image(identifier, **attrs),
             actions=(

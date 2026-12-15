@@ -495,3 +495,75 @@ class TestAnActionThatAsksForSomething:
             data={"filled": "import", "uri": "https://example.com/x.img"},
         )
         assert response.headers["Location"] == self.IMAGE
+
+
+class TestRefusalsWithoutAStatus:
+    """The SDK rejects some requests before sending them."""
+
+    @pytest.fixture
+    def glance(self, client, cloud):
+        found = mock.MagicMock()
+        found.id, found.name = "an-id", "cirros"
+        found.to_dict.return_value = {"id": "an-id", "name": "cirros"}
+        cloud.image.get_image.return_value = found
+        return cloud
+
+    def test_an_import_the_sdk_rejects_is_reported_not_raised(
+        self, client, glance
+    ):
+        """An image with no disk or container format cannot be imported."""
+        glance.image.import_image.side_effect = openstack.exceptions.InvalidRequest(
+            "Both container_format and disk_format are required"
+        )
+        response = client.post(
+            f"/projects/{PROJECT}/images/an-id/import",
+            data={"filled": "import", "uri": "https://example.com/x.img"},
+            follow_redirects=True,
+        )
+        assert response.status_code == 200
+        page = response.get_data(as_text=True)
+        assert "was refused" in page
+        assert "disk_format are required" in page
+
+    def test_a_genuine_sdk_bug_is_still_a_500(self, client, glance, app):
+        app.config["PROPAGATE_EXCEPTIONS"] = False
+        glance.image.import_image.side_effect = openstack.exceptions.SDKException(
+            "something else entirely"
+        )
+        response = client.post(
+            f"/projects/{PROJECT}/images/an-id/import",
+            data={"filled": "import", "uri": "https://example.com/x.img"},
+        )
+        assert response.status_code == 500
+
+
+class TestAnActionThatAsksAndConfirms:
+    """No action declares both today. The combination must still work."""
+
+    def both(self):
+        servers = resources.CATALOGUE["servers"]
+        asking = servers.action("delete")._replace(
+            form=(resources.Entry("why", "Reason", required=True),),
+        )
+        return servers._replace(actions=(asking,))
+
+    def test_it_asks_then_confirms_then_acts(self, client, cloud):
+        with mock.patch.dict(resources.CATALOGUE, {"servers": self.both()}):
+            first = client.post(url("delete"))
+            assert 'name="why"' in first.get_data(as_text=True)
+
+            second = client.post(
+                url("delete"), data={"filled": "delete", "why": "spring clean"}
+            )
+            page = second.get_data(as_text=True)
+            assert "cannot be undone" in page
+            # The answer travels through the question.
+            assert 'name="why"' in page and 'value="spring clean"' in page
+            cloud.compute.delete_server.assert_not_called()
+
+            client.post(
+                url("delete"),
+                data={"filled": "delete", "why": "spring clean",
+                      "confirmed": "delete"},
+            )
+            cloud.compute.delete_server.assert_called_once()
