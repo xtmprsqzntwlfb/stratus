@@ -391,3 +391,51 @@ class TestNumbersThatLookLikeNumbers:
     def test_an_ordinary_number_still_works(self, client, cloud):
         client.post(form_at("volumes"), data={"name": "v", "size": "7"})
         assert cloud.block_storage.create_volume.call_args.kwargs["size"] == 7
+
+    @pytest.mark.parametrize(
+        "given",
+        ["²", "9" * 5000, "0x10", "1e3", "", " ", "-4", "four", "4.0"],
+    )
+    def test_anything_int_will_not_take_is_sent_back(self, client, cloud, given):
+        """The conversion decides, not a predicate about the string."""
+        response = client.post(
+            form_at("volumes"), data={"name": "v", "size": given}
+        )
+        assert response.status_code == 200
+        cloud.block_storage.create_volume.assert_not_called()
+
+
+class TestServiceRefusals:
+    """A 4xx that is not about identity is the service explaining itself."""
+
+    @pytest.mark.parametrize(
+        "status, because",
+        [
+            (400, "malformed"),
+            (409, "conflicting state"),
+            (413, "quota reached"),
+            (422, "unprocessable"),
+            (429, "too many requests"),
+        ],
+    )
+    def test_it_comes_back_to_the_form(self, client, cloud, status, because):
+        cloud.block_storage.create_volume.side_effect = (
+            openstack.exceptions.HttpException(because, http_status=status)
+        )
+        response = client.post(
+            form_at("volumes"), data={"name": "v", "size": "1"}
+        )
+        assert response.status_code == 200
+        assert because in response.get_data(as_text=True)
+
+    @pytest.mark.parametrize("status", [401, 403, 404, 500, 503])
+    def test_but_identity_and_outage_keep_their_own_handling(
+        self, client, cloud, status
+    ):
+        cloud.block_storage.create_volume.side_effect = (
+            openstack.exceptions.HttpException("no", http_status=status)
+        )
+        response = client.post(
+            form_at("volumes"), data={"name": "v", "size": "1"}
+        )
+        assert response.status_code != 200

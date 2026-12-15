@@ -199,9 +199,10 @@ accident than a command is to type. The confirmation names its action, so
 one cannot be replayed as another. After a delete the browser returns to the
 listing.
 
-A service refusing an operation is not an application failure. Starting a
-running server returns 409 with nova's explanation, and the page shows that
-message beside the resource.
+A service refusing an operation is not an application failure. Any 4xx
+other than 401, 403 and 404 is the service explaining why it will not do
+the thing: a conflicting state, a malformed value, a quota reached. The
+page shows that explanation beside the resource or on the form.
 
 A page reporting a completed operation reloads itself after
 `MESSAGE_SECONDS`. The operation is still in progress when the page is

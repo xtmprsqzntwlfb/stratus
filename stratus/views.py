@@ -249,9 +249,11 @@ def _one_page(resource, connection, query):
     return resource.ordered(found), onward
 
 
-# Returned when an action does not apply, such as starting a server that
-# is already running. The CLI prints the reason and stops.
-REFUSALS = (400, 409)
+# A 4xx other than these is the service explaining why it will not do
+# the thing: a conflicting state, a malformed value, a quota reached.
+# The CLI prints the explanation and stops. Enumerating the ones seen so
+# far missed 413 for a quota, so the rule is stated instead.
+NOT_A_REFUSAL = (401, 403, 404)
 
 # The SDK refuses some requests before sending them, and these carry no
 # status code: importing an image that has no disk or container format,
@@ -266,10 +268,8 @@ def _refusal(failure):
     """Return the message if this is a refusal, otherwise None."""
     if isinstance(failure, REFUSED_OUTRIGHT):
         return str(failure).strip()
-    if (
-        isinstance(failure, openstack.exceptions.HttpException)
-        and failure.status_code in REFUSALS
-    ):
+    status = getattr(failure, "status_code", None)
+    if status and 400 <= status < 500 and status not in NOT_A_REFUSAL:
         return _reason(failure)
     return None
 
@@ -367,13 +367,21 @@ def _filled_in(entries, offered, keep_blanks=False):
                 attrs[entry.name] = ""
             continue
         if entry.kind == "number":
-            if not given.isdecimal() or int(given) < entry.minimum:
+            # Converted rather than tested first. Every str predicate
+            # admits something int() rejects: isdigit() takes a
+            # superscript two, isdecimal() takes a run of digits past
+            # CPython's 4300-character conversion limit.
+            try:
+                number = int(given)
+            except ValueError:
+                number = None
+            if number is None or number < entry.minimum:
                 complain(
                     f"{entry.label} has to be a whole number, "
                     f"{entry.minimum} or more."
                 )
                 continue
-            attrs[entry.name] = int(given)
+            attrs[entry.name] = number
         elif entry.kind == "choose":
             # Checked against the offered options. A select element
             # returns whatever the form was edited to contain.
