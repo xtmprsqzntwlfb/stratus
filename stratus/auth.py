@@ -82,7 +82,10 @@ def log_in(credentials):
     # session fixation.
     sessions.renew()
     flask.session[CLOUD] = remembered
-    flask.session[sessions.EXPIRY] = granted.expires.isoformat()
+    if granted.expires is not None:
+        # Keystone need not say. Without it the record falls back to the
+        # configured lifetime rather than failing a good login.
+        flask.session[sessions.EXPIRY] = granted.expires.isoformat()
 
 
 def log_out():
@@ -135,6 +138,11 @@ def login_required(view):
     @functools.wraps(view)
     def guarded(*arguments, **keywords):
         if cloud() is None:
+            if sessions.expired():
+                # The record went while they were using it, most often
+                # because the token behind it did. Say so: an unexplained
+                # login form reads as a bug.
+                flask.flash("That session has expired. Log in again.", "error")
             return flask.redirect(flask.url_for("ui.login", next=flask.request.path))
         return view(*arguments, **keywords)
 

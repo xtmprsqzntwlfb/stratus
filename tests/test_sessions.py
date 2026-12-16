@@ -2,6 +2,7 @@
 
 import base64
 import datetime
+import secrets
 import unittest.mock as mock
 
 import pytest
@@ -152,10 +153,14 @@ class TestEnding:
 
 @pytest.fixture(params=["memory", "files"])
 def store(request, tmp_path):
-    """Both stores must behave alike; only their reach differs."""
+    """Both stores must behave alike; only their reach differs.
+
+    Built to sweep on every write, which a deployment does not do.
+    """
+    eager = datetime.timedelta(0)
     if request.param == "memory":
-        return sessions.ExpiringStore()
-    return sessions.FileStore(tmp_path / "sessions")
+        return sessions.ExpiringStore(between_sweeps=eager)
+    return sessions.FileStore(tmp_path / "sessions", between_sweeps=eager)
 
 
 def ahead(**kw):
@@ -208,6 +213,15 @@ class TestEitherStore:
 
 class TestTheFileStore:
     """What it must get right that an in-memory dict gets for free."""
+
+    def test_sweeping_is_throttled(self, tmp_path):
+        """A sweep stats every record, so it does not run on every write."""
+        idle = sessions.ExpiringStore()
+        for n in range(5):
+            idle.write(f"old-{n}", {}, behind(days=1))
+        idle.write("new", {}, ahead(days=1))
+        assert len(idle) > 1  # the dead are still there, for now
+        assert idle.read("old-0") is None  # but never handed out
 
     def test_two_of_them_on_one_directory_see_each_other(self, tmp_path):
         """The whole reason it exists: workers are separate processes."""
@@ -267,3 +281,63 @@ class TestChoosingAStore:
     def test_a_path_means_files(self, app, tmp_path):
         app.config["SESSION_STORE_PATH"] = str(tmp_path / "s")
         assert isinstance(sessions.chosen(app), sessions.FileStore)
+
+
+class TestWhatArrivesInTheCookie:
+    """The name reaches whichever store a deployment installed."""
+
+    @pytest.mark.parametrize(
+        "hostile",
+        [
+            "../../etc/passwd",
+            "a b",
+            "name\r\nset other 0 0 5",
+            "a" * 500,
+            "short",
+            "has/slash",
+            "",
+        ],
+    )
+    def test_an_implausible_name_never_reaches_the_store(
+        self, app, client, hostile
+    ):
+        looked = []
+        app.session_interface.store.read = lambda name: looked.append(name)
+        client.set_cookie("stratus", hostile)
+        client.get("/login")
+        assert looked == []
+
+    def test_a_name_of_the_right_shape_does(self, app, client):
+        looked = []
+        app.session_interface.store.read = lambda name: looked.append(name)
+        minted = secrets.token_urlsafe(sessions.NAME_BYTES)
+        client.set_cookie("stratus", minted)
+        client.get("/login")
+        assert looked == [minted]
+
+    def test_a_cookie_naming_nothing_does_not_survive_the_reply(self, client):
+        """Replaced where the page starts a session, cleared where it does not."""
+        dead = secrets.token_urlsafe(sessions.NAME_BYTES)
+        client.set_cookie("stratus", dead)
+        response = client.get("/login")
+        assert "stratus=" in response.headers.get("Set-Cookie", "")
+        held = client.get_cookie("stratus")
+        assert held is None or held.value != dead
+
+    def test_and_the_login_page_says_why(self, client):
+        client.set_cookie("stratus", secrets.token_urlsafe(sessions.NAME_BYTES))
+        page = client.get("/projects", follow_redirects=True).get_data(as_text=True)
+        assert "session has expired" in page
+
+    def test_but_a_first_visit_says_nothing(self, client):
+        page = client.get("/projects", follow_redirects=True).get_data(as_text=True)
+        assert "session has expired" not in page
+
+
+class TestARecordIsNotShared:
+    def test_a_nested_dict_is_copied_too(self, store):
+        held = {"cloud": {"token": TOKEN}}
+        store.write("here", held, ahead(days=1))
+        held["cloud"]["token"] = "changed in the caller"
+        store.read("here")["cloud"]["token"] = "changed in a reader"
+        assert store.read("here")["cloud"]["token"] == TOKEN

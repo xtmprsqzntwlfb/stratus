@@ -11,11 +11,13 @@ worker on a host. ``install`` accepts anything with ``read``, ``write``
 and ``drop``.
 """
 
+import copy
 import datetime
 import hashlib
 import json
 import os
 import pathlib
+import re
 import secrets
 import tempfile
 import threading
@@ -25,14 +27,22 @@ import flask
 import flask.sessions
 from werkzeug.datastructures import CallbackDict
 
-# A record expires at this age or with its token, whichever comes first.
-DEFAULT_LIFETIME = datetime.timedelta(hours=12)
-
 # Session key holding the moment the token expires.
 EXPIRY = "expires_at"
 
 # 256 bits, so a name cannot be guessed.
 NAME_BYTES = 32
+
+# What a name this module mints looks like: the url-safe base64 alphabet,
+# and nothing else. A name arrives from a cookie and reaches whichever
+# store a deployment installed, so it is checked before it gets there. A
+# space or a newline is a memcached protocol injection, and a slash is a
+# path. The bundled stores are safe either way; a replacement may not be.
+PLAUSIBLE_NAME = re.compile(r"\A[A-Za-z0-9_-]{16,128}\Z")
+
+# Longest a sweep may be skipped. Sweeping on every write makes each one
+# cost a pass over every live record.
+BETWEEN_SWEEPS = datetime.timedelta(minutes=1)
 
 
 def _now():
@@ -53,9 +63,11 @@ class ExpiringStore:
     from several requests at once.
     """
 
-    def __init__(self):
+    def __init__(self, between_sweeps=BETWEEN_SWEEPS):
         self._records = {}
         self._lock = threading.Lock()
+        self._between_sweeps = between_sweeps
+        self._swept = _now() - between_sweeps
 
     def read(self, name):
         with self._lock:
@@ -66,12 +78,15 @@ class ExpiringStore:
             if expires <= _now():
                 del self._records[name]
                 return None
-            return dict(contents)
+            # Deep, because the session holds a dict inside a dict. A
+            # shallow copy would let two requests share one cloud record
+            # and write through to the store unnoticed.
+            return copy.deepcopy(contents)
 
     def write(self, name, contents, expires):
         with self._lock:
             self._sweep()
-            self._records[name] = (dict(contents), expires)
+            self._records[name] = (copy.deepcopy(contents), expires)
 
     def drop(self, name):
         with self._lock:
@@ -79,8 +94,12 @@ class ExpiringStore:
 
     def _sweep(self):
         # Expired records are never read again, so they are removed in
-        # passing rather than by a timer.
+        # passing rather than by a timer. Not on every write: that costs
+        # a pass over every record each time anybody logs in.
         moment = _now()
+        if moment - self._swept < self._between_sweeps:
+            return
+        self._swept = moment
         for name in [n for n, (_, when) in self._records.items() if when <= moment]:
             del self._records[name]
 
@@ -102,7 +121,9 @@ class FileStore:
     a stat rather than a read.
     """
 
-    def __init__(self, directory):
+    def __init__(self, directory, between_sweeps=BETWEEN_SWEEPS):
+        self._between_sweeps = between_sweeps
+        self._swept = _now() - between_sweeps
         self.directory = pathlib.Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         # The records contain bearer tokens.
@@ -139,6 +160,10 @@ class FileStore:
         self._path(name).unlink(missing_ok=True)
 
     def _sweep(self):
+        # Throttled, as the in-memory store is: a sweep stats every file.
+        if _now() - self._swept < self._between_sweeps:
+            return
+        self._swept = _now()
         moment = time.time()
         for path in self.directory.iterdir():
             if path.suffix == ".part":
@@ -160,6 +185,9 @@ class Session(CallbackDict, flask.sessions.SessionMixin):
         super().__init__(contents or {}, lambda _: setattr(self, "modified", True))
         self.name = name
         self.modified = False
+        # Set when the request arrived naming a session that is gone, so
+        # the login page can say so rather than appearing for no reason.
+        self.stale = False
 
 
 class ServerSide(flask.sessions.SessionInterface):
@@ -172,13 +200,18 @@ class ServerSide(flask.sessions.SessionInterface):
 
     def open_session(self, app, request):
         name = request.cookies.get(self.get_cookie_name(app))
-        if name:
+        if name and PLAUSIBLE_NAME.match(name):
             contents = self.store.read(name)
             if contents is not None:
                 return self.session_class(contents, name=name)
-        # No cookie, or an unrecognised name. Either way this is a new
-        # session. The name the browser supplied is not reused.
-        return self.session_class()
+        fresh = self.session_class()
+        if name:
+            # A cookie naming nothing: expired, dropped, or never ours.
+            # Marked modified so the reply clears it rather than leaving
+            # the browser to send it again on every request.
+            fresh.stale = True
+            fresh.modified = True
+        return fresh
 
     def save_session(self, app, session, response):
         cookie = self.get_cookie_name(app)
@@ -253,6 +286,11 @@ def renew():
     session.clear()
     session.name = None
     session.modified = True
+
+
+def expired():
+    """Return whether this request named a session that no longer exists."""
+    return getattr(flask.session, "stale", False)
 
 
 def destroy():

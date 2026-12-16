@@ -262,7 +262,10 @@ and must not be.
 
 The cookie holds an unguessable name. The session is kept on the server and
 is dropped when its token expires, when `PERMANENT_SESSION_LIFETIME` is
-reached, or at logout. Logging in assigns a new name, so a name planted in a
+reached, or at logout. A name is checked against the shape this module
+mints before it reaches the store, because the store is replaceable and a
+name carrying a space or a slash means something to memcached or to a
+filesystem. Logging in assigns a new name, so a name planted in a
 browser beforehand cannot become an authenticated one.
 
 The cookie is `HttpOnly`, `SameSite=Lax` and `Secure`. A development server
