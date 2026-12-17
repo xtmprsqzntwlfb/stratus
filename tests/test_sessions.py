@@ -341,3 +341,35 @@ class TestARecordIsNotShared:
         held["cloud"]["token"] = "changed in the caller"
         store.read("here")["cloud"]["token"] = "changed in a reader"
         assert store.read("here")["cloud"]["token"] == TOKEN
+
+
+class TestAnonymousVisitors:
+    """Drawing the login form mints a token, so every visitor leaves a record."""
+
+    def test_a_visitor_who_never_logs_in_is_kept_briefly(self, app):
+        with app.test_request_context():
+            anonymous = sessions.Session({"csrf_token": "x"})
+            when = app.session_interface.expiry_of(app, anonymous)
+        allowed = now_utc() + app.config["ANONYMOUS_SESSION_LIFETIME"]
+        assert abs((when - allowed).total_seconds()) < 5
+
+    def test_rather_than_for_a_whole_session(self, app):
+        anonymous = app.config["ANONYMOUS_SESSION_LIFETIME"]
+        assert anonymous < app.config["PERMANENT_SESSION_LIFETIME"]
+
+    def test_a_logged_in_session_keeps_the_full_lifetime(self, app):
+        ends = now_utc() + datetime.timedelta(hours=9)
+        with app.test_request_context():
+            held = sessions.Session({sessions.EXPIRY: ends.isoformat()})
+            when = app.session_interface.expiry_of(app, held)
+        assert abs((when - ends).total_seconds()) < 5
+
+    def test_logging_in_always_stamps_an_expiry(self, client, keystone):
+        """Without one, a real session would look anonymous."""
+        client.post("/login", data=CREDENTIALS)
+        with client.session_transaction() as session:
+            assert sessions.EXPIRY in session
+
+
+def now_utc():
+    return datetime.datetime.now(datetime.timezone.utc)

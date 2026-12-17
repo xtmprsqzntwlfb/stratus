@@ -49,6 +49,12 @@ PAGE_SIZE = 50
 # every worker on the host.
 SESSION_STORE_PATH = ""
 
+# How long a session that has never held a token may live. Drawing the
+# login form mints a CSRF token, so every anonymous visitor leaves a
+# record. They are kept well short of a real session so that
+# unauthenticated traffic cannot fill the store.
+ANONYMOUS_SESSION_LIFETIME = datetime.timedelta(hours=1)
+
 # Maximum session lifetime. A record expires with its token when that
 # comes first, which it usually does.
 PERMANENT_SESSION_LIFETIME = datetime.timedelta(hours=12)

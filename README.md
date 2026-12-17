@@ -254,6 +254,11 @@ honouring it.
 The token does not survive a login. A new session retains nothing from the
 previous one.
 
+Drawing the login form mints a token, so an anonymous visitor leaves a
+session record. Those are kept for `ANONYMOUS_SESSION_LIFETIME`, an hour,
+rather than the full session lifetime, so unauthenticated traffic cannot
+fill the store.
+
 ## Sessions
 
 Flask signs its session cookie but does not encrypt it, so anything stored

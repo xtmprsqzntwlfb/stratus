@@ -21,7 +21,13 @@ SAFE = frozenset({"GET", "HEAD", "OPTIONS", "TRACE"})
 
 
 def token():
-    """Return the token for this session, creating it on first use."""
+    """Return the token for this session, creating it on first use.
+
+    Two requests that mint at once both write, and the later wins, so
+    the earlier page carries a token the session no longer holds and its
+    first submission is turned away. Closing that needs a store that can
+    compare and set, which neither bundled store offers.
+    """
     held = flask.session.get(FIELD)
     if not held:
         held = secrets.token_urlsafe(LENGTH)
@@ -35,8 +41,10 @@ def guard():
         return None
     held = flask.session.get(FIELD)
     given = flask.request.form.get(FIELD, "")
-    # compare_digest, so comparison time does not reveal the token.
-    if not held or not secrets.compare_digest(given, held):
+    # Encoded first: compare_digest refuses two str unless both are
+    # ASCII, so a token of "é" would raise rather than fail the check.
+    # compare_digest itself, so comparison time reveals nothing.
+    if not held or not secrets.compare_digest(given.encode(), held.encode()):
         return flask.render_template("stale.html"), 400
     return None
 

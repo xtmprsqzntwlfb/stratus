@@ -45,7 +45,8 @@ PLAUSIBLE_NAME = re.compile(r"\A[A-Za-z0-9_-]{16,128}\Z")
 BETWEEN_SWEEPS = datetime.timedelta(minutes=1)
 
 
-def _now():
+def now():
+    """Return the current moment, in UTC."""
     return datetime.datetime.now(datetime.timezone.utc)
 
 
@@ -67,7 +68,7 @@ class ExpiringStore:
         self._records = {}
         self._lock = threading.Lock()
         self._between_sweeps = between_sweeps
-        self._swept = _now() - between_sweeps
+        self._swept = now() - between_sweeps
 
     def read(self, name):
         with self._lock:
@@ -75,7 +76,7 @@ class ExpiringStore:
             if found is None:
                 return None
             contents, expires = found
-            if expires <= _now():
+            if expires <= now():
                 del self._records[name]
                 return None
             # Deep, because the session holds a dict inside a dict. A
@@ -96,7 +97,7 @@ class ExpiringStore:
         # Expired records are never read again, so they are removed in
         # passing rather than by a timer. Not on every write: that costs
         # a pass over every record each time anybody logs in.
-        moment = _now()
+        moment = now()
         if moment - self._swept < self._between_sweeps:
             return
         self._swept = moment
@@ -123,7 +124,7 @@ class FileStore:
 
     def __init__(self, directory, between_sweeps=BETWEEN_SWEEPS):
         self._between_sweeps = between_sweeps
-        self._swept = _now() - between_sweeps
+        self._swept = now() - between_sweeps
         self.directory = pathlib.Path(directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         # The records contain bearer tokens.
@@ -161,9 +162,9 @@ class FileStore:
 
     def _sweep(self):
         # Throttled, as the in-memory store is: a sweep stats every file.
-        if _now() - self._swept < self._between_sweeps:
+        if now() - self._swept < self._between_sweeps:
             return
-        self._swept = _now()
+        self._swept = now()
         moment = time.time()
         for path in self.directory.iterdir():
             if path.suffix == ".part":
@@ -247,11 +248,17 @@ class ServerSide(flask.sessions.SessionInterface):
         response.vary.add("Cookie")
 
     def expiry_of(self, app, session):
-        """Return the earlier of the configured lifetime and token expiry."""
-        lifetime = _now() + app.permanent_session_lifetime
+        """Return when this record dies.
+
+        A session that has never held a token is an anonymous visitor
+        who has seen a form, and is kept only long enough to submit it.
+        Logging in always stamps EXPIRY, so the absence of one means
+        nobody has.
+        """
         stamped = session.get(EXPIRY)
         if not stamped:
-            return lifetime
+            return now() + app.config["ANONYMOUS_SESSION_LIFETIME"]
+        lifetime = now() + app.permanent_session_lifetime
         return min(lifetime, _aware(datetime.datetime.fromisoformat(stamped)))
 
 

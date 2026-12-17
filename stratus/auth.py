@@ -82,10 +82,13 @@ def log_in(credentials):
     # session fixation.
     sessions.renew()
     flask.session[CLOUD] = remembered
-    if granted.expires is not None:
-        # Keystone need not say. Without it the record falls back to the
-        # configured lifetime rather than failing a good login.
-        flask.session[sessions.EXPIRY] = granted.expires.isoformat()
+    # Always stamped, so that a session without one is known to be
+    # anonymous. Keystone need not report an expiry; the configured
+    # lifetime stands in rather than failing a good login.
+    ends = granted.expires
+    if ends is None:
+        ends = sessions.now() + flask.current_app.permanent_session_lifetime
+    flask.session[sessions.EXPIRY] = ends.isoformat()
 
 
 def log_out():

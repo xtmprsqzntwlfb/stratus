@@ -567,3 +567,20 @@ class TestAnActionThatAsksAndConfirms:
                       "confirmed": "delete"},
             )
             cloud.compute.delete_server.assert_called_once()
+
+
+class TestATokenThatIsNotAscii:
+    def test_it_is_turned_away_rather_than_crashing(self, client, cloud):
+        """compare_digest refuses two str unless both are ASCII."""
+        response = client.post(
+            url("stop"), data={csrf.FIELD: "é"}, csrf_token=False
+        )
+        assert response.status_code == 400
+        cloud.compute.stop_server.assert_not_called()
+
+    def test_nothing_is_logged_as_a_bug(self, client, cloud, caplog):
+        import logging
+
+        with caplog.at_level(logging.WARNING):
+            client.post(url("stop"), data={csrf.FIELD: "é"}, csrf_token=False)
+        assert "unhandled failure" not in caplog.text
