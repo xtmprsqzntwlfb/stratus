@@ -290,7 +290,7 @@ class TestTheTokenItself:
         cloud.refuses_scope()
         cloud.breaks("session.get_user_id", keystoneauth1.exceptions.Unauthorized())
         response = client.get(f"/projects/{MINE}/{kind}")
-        assert response.headers["Location"] == "/login"
+        assert response.headers["Location"].startswith("/login")
         with client.session_transaction() as session:
             assert auth.CLOUD not in session
 

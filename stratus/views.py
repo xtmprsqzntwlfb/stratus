@@ -249,12 +249,6 @@ def _one_page(resource, connection, query):
     return resource.ordered(found), onward
 
 
-# A 4xx other than these is the service explaining why it will not do
-# the thing: a conflicting state, a malformed value, a quota reached.
-# The CLI prints the explanation and stops. Enumerating the ones seen so
-# far missed 413 for a quota, so the rule is stated instead.
-NOT_A_REFUSAL = (401, 403, 404)
-
 # The SDK refuses some requests before sending them, and these carry no
 # status code: importing an image that has no disk or container format,
 # for one. They concern the resource, not this application.
@@ -265,12 +259,16 @@ REFUSED_OUTRIGHT = (
 
 
 def _refusal(failure):
-    """Return the message if this is a refusal, otherwise None."""
+    """Return the message if this is a refusal, otherwise None.
+
+    A form redisplays the refusal beside the fields that caused it. The
+    rule for which failures are refusals is the boundary's, so that a
+    form and a page word the same 4xx the same way.
+    """
     if isinstance(failure, REFUSED_OUTRIGHT):
         return str(failure).strip()
-    status = getattr(failure, "status_code", None)
-    if status and 400 <= status < 500 and status not in NOT_A_REFUSAL:
-        return _reason(failure)
+    if errors.was_declined(failure):
+        return errors.reason(failure)
     return None
 
 
@@ -558,11 +556,6 @@ def _ask_for(doing, resource, project_id, item_id, named, connection,
         project_id=project_id,
         kind=resource.slug,
     )
-
-
-def _reason(refused):
-    """Return the service's own message, without the SDK's wrapping."""
-    return (getattr(refused, "details", "") or str(refused)).strip()
 
 
 @bp.route("/projects/<project_id>/<kind>/<item_id>")

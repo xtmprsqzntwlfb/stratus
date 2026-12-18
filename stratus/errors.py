@@ -37,7 +37,11 @@ log = logging.getLogger(__name__)
 # Failures of the service rather than of the request: no endpoint, no
 # route to it, a TLS error, or a 5xx response.
 UNWELL = (
-    openstack.exceptions.ConfigException,  # includes a disabled service
+    # ServiceDisabledException rather than its parent ConfigException.
+    # The parent also covers a bad local setting, such as an unreadable
+    # CA bundle, which is this deployment's fault and needs the traceback
+    # that the unavailable page does not log.
+    openstack.exceptions.ServiceDisabledException,
     openstack.exceptions.EndpointNotFound,
     openstack.exceptions.ResourceTimeout,
     openstack.exceptions.ServiceDiscoveryException,
@@ -55,6 +59,12 @@ DENIED_OR_ABSENT = (
     keystoneauth1.exceptions.Forbidden,
     keystoneauth1.exceptions.NotFound,
 )
+
+# A 4xx other than these is the service explaining why it will not do
+# what was asked: a rate limit, a quota reached, a conflicting state.
+# The request reached the service and the service answered, so this is
+# neither an outage nor a fault in this application.
+NOT_A_REFUSAL = (401, 403, 404)
 
 
 # Failures of a cloud rather than of this code. Both trees, because they
@@ -125,12 +135,14 @@ def respond_to(failure):
         # A 405 or 413 that Flask raised deliberately. Flask renders
         # these itself.
         return failure
-    if _token_is_finished(failure):
+    if _token_is_finished(failure) or _identity_lost_the_token(failure):
         return session_over()
     if _denied_or_absent(failure):
         return not_found()
     if _unwell(failure):
         return unavailable(failure)
+    if was_declined(failure):
+        return declined(failure)
     return unexpected(failure)
 
 
@@ -148,6 +160,26 @@ def _token_is_finished(failure):
     )
 
 
+def _identity_lost_the_token(failure):
+    """Tell a revoked token apart from a record that is simply missing.
+
+    Keystone answers 404 "Failed to validate token" to a request made
+    with a revoked token, because the token it names is gone. The same
+    status from the identity service can equally mean the project asked
+    for does not exist, so the token itself is checked before the page
+    is called absent. That costs one request, and only on a 404 the
+    identity service raised.
+    """
+    if subject() != "identity" or _status(failure) != 404:
+        return False
+    try:
+        return not auth.token_still_works()
+    except CLOUD_TROUBLE:
+        # Keystone cannot say. Leave the session alone and let the 404
+        # stand, rather than logging someone out over an outage.
+        return False
+
+
 def _denied_or_absent(failure):
     return isinstance(failure, DENIED_OR_ABSENT) or _status(failure) in (403, 404)
 
@@ -157,10 +189,23 @@ def _unwell(failure):
     return isinstance(failure, UNWELL) or (status is not None and status >= 500)
 
 
+def was_declined(failure):
+    status = _status(failure)
+    return status is not None and 400 <= status < 500 and status not in NOT_A_REFUSAL
+
+
+def reason(refused):
+    """Return the service's own message, without the SDK's wrapping."""
+    return (getattr(refused, "details", "") or str(refused)).strip()
+
+
 def session_over():
     auth.log_out()
     flask.flash("That session has expired. Log in again.", "error")
-    return flask.redirect(flask.url_for("ui.login"))
+    # Carried only for a GET. The action routes take POST alone, so
+    # returning to one of those after the login would be a 405.
+    onward = flask.request.path if flask.request.method == "GET" else None
+    return flask.redirect(flask.url_for("ui.login", next=onward))
 
 
 def not_found():
@@ -172,6 +217,24 @@ def unavailable(failure):
         "the %s service did not answer [%s]: %s", subject(), request_id(), failure
     )
     return flask.render_template("unavailable.html", subject=subject()), 503
+
+
+def declined(failure):
+    """Report a request the service answered but would not carry out."""
+    # warning(), not exception(): the service explained itself, so a
+    # traceback of this application records nothing useful.
+    log.warning(
+        "the %s service declined the request [%s]: %s",
+        subject(),
+        request_id(),
+        failure,
+    )
+    page = flask.render_template(
+        "refused.html", subject=subject(), reason=reason(failure)
+    )
+    # The service's own status, so a rate limit stays a 429 rather than
+    # becoming a fault of this application.
+    return page, _status(failure)
 
 
 def unexpected(failure):
@@ -220,10 +283,10 @@ def subject():
 def scoped(project_id):
     """Yield a connection scoped to one project.
 
-    Keystone answers 401 both to an expired token and to a request to
-    scope a valid token into a project the user may not enter. Querying
-    the unscoped token distinguishes them, and costs a request only when
-    the scope has already failed.
+    Keystone answers alike to a token that is finished and to a request
+    to scope a valid token into a project the user may not enter.
+    Querying the unscoped token distinguishes them, and costs a request
+    only when the scope has already failed.
     """
     # Keystone is the service in question until the scope succeeds.
     about("identity")
@@ -234,9 +297,14 @@ def scoped(project_id):
         # request: the body triggers the same exchange and the plugin
         # caches the result.
         connection.session.get_token()
-    except keystoneauth1.exceptions.Unauthorized:
+    except auth.TOKEN_IS_FINISHED:
         if not auth.token_still_works():
-            raise  # genuinely finished, and respond_to will say so
+            # Genuinely finished. Raised as an Unauthorized whatever
+            # Keystone called it, so respond_to ends the session rather
+            # than reading a revoked token's 404 as a missing page.
+            raise keystoneauth1.exceptions.Unauthorized(
+                "the token in this session is no longer valid"
+            )
         # The token is valid, so the project is at fault: either it does
         # not exist or the account may not enter it. Keystone does not say
         # which, and neither does this.

@@ -122,7 +122,7 @@ def test_an_expired_token_ends_the_session(client, cloud):
     cloud.session.get_token.side_effect = keystoneauth1.exceptions.Unauthorized()
     cloud.session.get_user_id.side_effect = keystoneauth1.exceptions.Unauthorized()
     response = client.get("/projects/deadbeef")
-    assert response.headers["Location"] == "/login"
+    assert response.headers["Location"].startswith("/login")
     with client.session_transaction() as session:
         assert auth.CLOUD not in session
 
@@ -130,6 +130,6 @@ def test_an_expired_token_ends_the_session(client, cloud):
 def test_an_expired_token_on_the_list_ends_the_session(client, cloud):
     cloud.identity.user_projects.side_effect = keystoneauth1.exceptions.Unauthorized()
     response = client.get("/projects")
-    assert response.headers["Location"] == "/login"
+    assert response.headers["Location"].startswith("/login")
     with client.session_transaction() as session:
         assert auth.CLOUD not in session

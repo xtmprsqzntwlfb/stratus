@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Request declined &mdash; Stratus{% endblock %}
+
+{% block content %}
+<h1>The {{ subject }} service declined this request</h1>
+{% if reason %}
+<p class="note">{{ reason }}</p>
+{% else %}
+<p class="note">The service gave no reason.</p>
+{% endif %}
+<p class="note">
+  The service answered, so nothing is broken. A rate limit, a quota or
+  the state of the resource can all produce this.
+</p>
+<p><a href="{{ url_for('ui.projects') }}">Back to the projects</a></p>
+{% endblock %}

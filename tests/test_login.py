@@ -85,6 +85,18 @@ def test_an_unexplained_failure_still_says_something(client, keystone):
     assert "refused the request: teapot" in page
 
 
+def test_an_unconfigured_stratus_says_so_on_the_form(client):
+    """No OPENSTACK_HOST set, so the connection cannot even be built.
+
+    The failure comes out of assembling the plugin rather than off the
+    wire, and it still belongs on the form rather than on a 500 page.
+    """
+    typed = dict(CREDENTIALS, auth_url="")
+    response = client.post("/login", data=typed)
+    assert response.status_code == 200
+    assert "no cloud configured" in response.get_data(as_text=True)
+
+
 def test_a_failed_login_keeps_what_was_typed(client, keystone):
     keystone.side_effect = keystoneauth1.exceptions.Unauthorized()
     typed = dict(CREDENTIALS, username="someone")

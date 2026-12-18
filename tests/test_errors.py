@@ -39,16 +39,31 @@ class TestTokenIsFinished:
 
     def test_keystone_saying_so(self, client, cloud):
         failing(cloud, keystoneauth1.exceptions.Unauthorized())
-        assert client.get(SERVERS).headers["Location"] == "/login"
+        assert client.get(SERVERS).headers["Location"].startswith("/login")
         with client.session_transaction() as session:
             assert auth.CLOUD not in session
 
     def test_another_service_saying_so(self, client, cloud):
         """A 401 out of nova means the same thing as one out of keystone."""
         failing(cloud, openstack.exceptions.HttpException("no", http_status=401))
-        assert client.get(SERVERS).headers["Location"] == "/login"
+        assert client.get(SERVERS).headers["Location"].startswith("/login")
         with client.session_transaction() as session:
             assert auth.CLOUD not in session
+
+    def test_the_page_is_kept_to_return_to(self, client, cloud):
+        """A token that ends mid-session loses the token, not the place."""
+        failing(cloud, keystoneauth1.exceptions.Unauthorized())
+        location = client.get(SERVERS).headers["Location"]
+        assert location == f"/login?next={SERVERS}"
+
+    def test_a_post_only_route_is_not_kept(self, client, cloud):
+        """Returning to an action route with a GET would be a 405."""
+        cloud.session.get_token.side_effect = keystoneauth1.exceptions.Unauthorized()
+        cloud.session.get_user_id.side_effect = (
+            keystoneauth1.exceptions.Unauthorized()
+        )
+        response = client.post(f"{SERVERS}/an-id/stop")
+        assert response.headers["Location"] == "/login"
 
 
 class TestDeniedOrAbsent:
@@ -176,10 +191,62 @@ class TestUnexpected:
             ids.append(page.split('class="ticket">')[1].split("<")[0].strip())
         assert ids[0] != ids[1]
 
-    def test_a_bad_request_is_not_mistaken_for_an_outage(self, client, cloud):
-        """A 400 is this application's fault, not the service's."""
-        failing(cloud, openstack.exceptions.BadRequestException("no", http_status=400))
+    def test_a_local_misconfiguration_is_not_mistaken_for_an_outage(
+        self, client, cloud, caplog
+    ):
+        """A bad setting here is this deployment's fault, and needs a trace.
+
+        ConfigException covers an unreadable CA bundle as well as a
+        disabled service, so only the disabled-service subclass counts
+        as the cloud being unwell.
+        """
+        failing(cloud, openstack.exceptions.ConfigException("no CA bundle there"))
         assert client.get(SERVERS).status_code == 500
+        assert "ConfigException" in caplog.text
+
+
+class TestDeclined:
+    """A 4xx the service chose to send: not an outage, not a bug here."""
+
+    @pytest.fixture(autouse=True)
+    def deployed(self, app):
+        app.config["PROPAGATE_EXCEPTIONS"] = False
+
+    @pytest.mark.parametrize("status", [400, 409, 413, 429])
+    def test_the_service_keeps_its_own_status(self, client, cloud, status):
+        failing(cloud, openstack.exceptions.HttpException("no", http_status=status))
+        assert client.get(SERVERS).status_code == status
+
+    def test_a_bad_marker_is_the_url_s_fault_not_this_application_s(
+        self, client, cloud
+    ):
+        """What nova answers to ?marker=notanid, which anyone can type."""
+        failing(
+            cloud,
+            openstack.exceptions.BadRequestException(
+                "marker [notanid] not found", http_status=400
+            ),
+        )
+        response = client.get(f"{SERVERS}?marker=notanid")
+        assert response.status_code == 400
+        assert "marker [notanid] not found" in response.get_data(as_text=True)
+
+    def test_a_rate_limit_logs_no_traceback(self, client, cloud, caplog):
+        failing(cloud, openstack.exceptions.HttpException("slow down", http_status=429))
+        client.get(SERVERS)
+        assert "Traceback" not in caplog.text
+        assert "declined" in caplog.text
+
+    def test_the_page_names_the_service(self, client, cloud):
+        failing(cloud, openstack.exceptions.HttpException("no", http_status=429))
+        page = client.get(SERVERS).get_data(as_text=True)
+        assert "compute service declined" in page
+
+    def test_the_session_survives_a_refusal(self, client, cloud):
+        failing(cloud, openstack.exceptions.HttpException("no", http_status=429))
+        client.get(SERVERS)
+        with client.session_transaction() as session:
+            assert auth.CLOUD in session
 
 
 class TestScoping:
@@ -196,14 +263,76 @@ class TestScoping:
         cloud.session.get_user_id.side_effect = (
             keystoneauth1.exceptions.Unauthorized()
         )
-        assert client.get(f"/projects/{PROJECT}").headers["Location"] == "/login"
+        response = client.get(f"/projects/{PROJECT}")
+        assert response.headers["Location"].startswith("/login")
 
     def test_a_refusal_from_the_service_is_not_blamed_on_the_project(
         self, client, cloud
     ):
         """Scoping worked, so a later 401 means the token, not the project."""
         cloud.compute.servers.side_effect = keystoneauth1.exceptions.Unauthorized()
-        assert client.get(SERVERS).headers["Location"] == "/login"
+        assert client.get(SERVERS).headers["Location"].startswith("/login")
+
+
+class TestRevokedToken:
+    """Keystone answers 404, not 401, to a token that has been revoked.
+
+    The wording is "Failed to validate token". Read as an absence it
+    would leave the session in place and every page a 404, with nothing
+    to tell the reader to log in again.
+    """
+
+    def gone(self):
+        return keystoneauth1.exceptions.NotFound("Failed to validate token")
+
+    def test_scoping_ends_the_session(self, client, cloud):
+        cloud.session.get_token.side_effect = self.gone()
+        cloud.session.get_user_id.side_effect = self.gone()
+        response = client.get(SERVERS)
+        assert response.headers["Location"].startswith("/login")
+        with client.session_transaction() as session:
+            assert auth.CLOUD not in session
+
+    def test_the_project_list_ends_the_session(self, client, cloud):
+        """No scoping on that page, so the boundary has to recognise it."""
+        cloud.identity.user_projects.side_effect = self.gone()
+        # The page asks who this is, and only the check that follows the
+        # 404 finds the token gone.
+        cloud.session.get_user_id.side_effect = ["a-user", self.gone()]
+        response = client.get("/projects")
+        assert response.headers["Location"].startswith("/login")
+        with client.session_transaction() as session:
+            assert auth.CLOUD not in session
+
+    def test_a_project_that_is_merely_missing_is_still_a_404(self, client, cloud):
+        """The token is fine, so the 404 means what it says."""
+        cloud.identity.user_projects.side_effect = (
+            keystoneauth1.exceptions.NotFound("no such thing")
+        )
+        assert client.get("/projects").status_code == 404
+        with client.session_transaction() as session:
+            assert auth.CLOUD in session
+
+    def test_a_404_from_another_service_is_not_a_token_question(
+        self, client, cloud
+    ):
+        """Only identity is asked, so nova's 404 costs no extra request."""
+        cloud.compute.servers.side_effect = (
+            openstack.exceptions.NotFoundException("no such server")
+        )
+        assert client.get(SERVERS).status_code == 404
+        cloud.session.get_user_id.assert_not_called()
+
+    def test_keystone_being_down_does_not_end_the_session(self, client, cloud):
+        """An outage mid-check is no reason to throw the token away."""
+        cloud.identity.user_projects.side_effect = self.gone()
+        cloud.session.get_user_id.side_effect = [
+            "a-user",
+            keystoneauth1.exceptions.ConnectFailure("refused"),
+        ]
+        assert client.get("/projects").status_code == 404
+        with client.session_transaction() as session:
+            assert auth.CLOUD in session
 
 
 class TestSideLookups:

@@ -28,6 +28,13 @@ CLOUD = "cloud"
 # so subclasses belong above their parents. Anything unlisted keeps its own
 # wording, and anything that is not a ClientException is a bug worth a 500.
 EXPLANATIONS = (
+    # Raised while the connection is built rather than by the cloud.
+    # Reached when OPENSTACK_HOST is unset, which leaves no auth_url to
+    # name in the other wordings.
+    (
+        keystoneauth1.exceptions.OptionError,
+        "This Stratus has no cloud configured. Set OPENSTACK_HOST.",
+    ),
     (keystoneauth1.exceptions.Unauthorized, "{auth_url} rejected those credentials."),
     (
         keystoneauth1.exceptions.DiscoveryFailure,
@@ -68,8 +75,11 @@ def log_in(credentials):
 
     :raises AuthError: if Keystone refuses or cannot be reached.
     """
-    connection = _connect("v3password", **credentials)
     try:
+        # Inside the guard: building the region validates the auth
+        # parameters, so an unset OPENSTACK_HOST raises here rather than
+        # on the first request.
+        connection = _connect("v3password", **credentials)
         # The access object carries the token and its expiry. The
         # session record expires with the token.
         granted = connection.session.auth.get_access(connection.session)
@@ -123,16 +133,27 @@ def project_name(connection):
     return connection.session.auth.get_access(connection.session).project_name
 
 
+# What Keystone answers when the token in the session is no longer
+# usable. A token that has merely aged out gives 401. A revoked one
+# gives 404 "Failed to validate token", because the record it names is
+# gone. Only the identity service is asked here, and the question is
+# about the token alone, so a 404 cannot mean anything else.
+TOKEN_IS_FINISHED = (
+    keystoneauth1.exceptions.Unauthorized,
+    keystoneauth1.exceptions.NotFound,
+)
+
+
 def token_still_works():
     """Return whether Keystone still accepts the token in the session.
 
-    Keystone answers 401 both to an expired token and to a request to
-    scope a valid token into a project the user may not enter. The two
-    require different responses.
+    Keystone answers alike to a token that is finished and to a request
+    to scope a valid token into a project the user may not enter. The
+    two require different responses.
     """
     try:
         connection().session.get_user_id()
-    except keystoneauth1.exceptions.Unauthorized:
+    except TOKEN_IS_FINISHED:
         return False
     return True
 
