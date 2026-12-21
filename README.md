@@ -115,8 +115,8 @@ argument to each command. Two projects may be open at once.
 
 ## Kinds of resource
 
-Ten kinds: servers, images, networks, flavors, volumes, keypairs, security
-groups, subnets, ports and floating IPs.
+Eleven kinds: servers, images, networks, flavors, volumes, keypairs,
+security groups, security group rules, subnets, ports and floating IPs.
 
 Each is a declaration in `stratus/resources.py` giving the columns of its
 listing, the fields of its show page, the filters it accepts and the
@@ -172,6 +172,13 @@ ID column, as `server list --all-projects` does. For volumes it adds no
 column, as `volume list --all-projects` also adds none. Flavors accept no
 filters, because `flavor list` has none.
 
+The group a rule belongs to is a filter rather than a route, because
+`security group rule list` takes it as an optional argument. Naming one
+drops the Security Group column, as the CLI drops it: every row would
+carry the same value. The CLI also parses `--ethertype` and then never
+sends it, so that one is left out rather than copied as a filter that
+does nothing.
+
 ## Operations
 
 Each kind declares the operations the CLI provides, and the show page
@@ -185,6 +192,7 @@ carries a button for each.
 | Flavors | create, update, delete |
 | Images | create, update, delete, import from URL |
 | Keypairs | create, delete. The CLI has no `keypair set` |
+| Security group rules | create, delete. The CLI has no `security group rule set` |
 
 Each operation is a POST to `/projects/<id>/<kind>/<id>/<action>`. As the
 CLI resolves a name before acting, the resource is fetched first, so a
@@ -238,6 +246,13 @@ The record is created through the SDK's resource layer rather than
 `create_image`. That convenience method tests the submitted name against
 the filesystem when no file is given, and uploads the file if one is
 there, so an image named `/etc/passwd` would read that file.
+
+A security group rule is the one kind whose create fills in values the
+form left blank, because `security group rule create` fills in the same
+ones: the direction defaults to ingress, the ethertype follows the
+protocol, and a rule naming no remote end gets the prefix that allows
+every address. A protocol of `any` is sent as no protocol, which is how
+neutron spells it.
 
 A value the form can reject does not reach the cloud. A missing required
 field, or a size that is not a whole number, returns to the form with

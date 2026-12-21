@@ -284,6 +284,126 @@ image_details = plainly(ignore_none=True)
 
 network_details = plainly(NEUTRON_NOISE)
 
+# A rule carries no name and no tags, so the CLI hides both along with
+# the usual neutron noise.
+RULE_SHOW_SKIPS = NEUTRON_NOISE | {"name", "tags"}
+
+rule_details = plainly(RULE_SHOW_SKIPS)
+
+# Protocols neutron counts as ICMP, by name and by number. The port
+# range fields carry the ICMP type and code for these, so they are
+# displayed differently.
+ICMP_PROTOCOLS = frozenset({"icmp", "icmpv6", "ipv6-icmp", "1", "58"})
+
+# Protocols that imply an IPv6 rule, by number. Any name beginning
+# ipv6- implies one as well.
+IPV6_PROTOCOL_NUMBERS = frozenset({"41", "43", "44", "58", "59", "60"})
+
+
+def is_icmp(protocol):
+    return protocol in ICMP_PROTOCOLS
+
+
+def is_ipv6(protocol):
+    if protocol is None:
+        return False
+    return protocol.startswith("ipv6-") or protocol in IPV6_PROTOCOL_NUMBERS
+
+
+def port_range(rule):
+    """Return the Port Range column of ``security group rule list``.
+
+    An ICMP rule reuses the two port fields for the type and the code,
+    and reads ``type=3:code=0``. Any other rule reads ``22:24``, with a
+    single port repeated on both sides. A rule covering everything
+    leaves the fields unset and the column blank.
+    """
+    low, high = rule.port_range_min, rule.port_range_max
+    if is_icmp(rule.protocol):
+        shown = ""
+        if low:
+            shown += f"type={low}"
+        if high:
+            shown += f":code={high}"
+        return shown
+    if not low and not high:
+        return ""
+    return f"{low if low is not None else high}:{high if high is not None else low}"
+
+
+def ip_range(rule):
+    """Return the IP Range column, filling in the prefix neutron omits.
+
+    Neutron leaves remote_ip_prefix unset for a rule that allows every
+    address. The CLI prints the prefix that means the same thing.
+    """
+    if rule.remote_ip_prefix is not None:
+        return rule.remote_ip_prefix
+    return {"IPv4": "0.0.0.0/0", "IPv6": "::/0"}.get(rule.ether_type, "")
+
+
+def rule_list(extras, query=()):
+    """Return the columns of ``openstack security group rule list``."""
+    columns = (
+        Column("ID", "id"),
+        Column("IP Protocol", "protocol"),
+        Column("Ethertype", "ether_type"),
+        Column("IP Range", ip_range),
+        Column("Port Range", port_range),
+        Column("Direction", "direction"),
+        Column("Remote Security Group", "remote_group_id"),
+        Column("Remote Address Group", "remote_address_group_id"),
+    )
+    if not dict(query).get("security_group_id"):
+        # The CLI adds this column only when the listing covers more
+        # than one group, which is when no group was named.
+        columns += (Column("Security Group", "security_group_id"),)
+    return columns
+
+
+def security_group_rule(connection, **attrs):
+    """Create a rule, applying the defaults the CLI applies.
+
+    Neutron accepts a rule with almost nothing set and leaves the rest
+    unset, which is not what the CLI produces from the same input. Three
+    defaults are filled in here so that a rule created from this form
+    matches the one ``security group rule create`` would have made:
+    ingress, an ethertype following the protocol, and the prefix that
+    allows every address.
+
+    A protocol of ``any`` means every protocol, which neutron spells as
+    no protocol at all.
+    """
+    protocol = attrs.get("protocol")
+    if protocol == "any":
+        protocol = None
+    attrs["protocol"] = protocol
+    attrs.setdefault("direction", "ingress")
+    if not attrs.get("ether_type"):
+        attrs["ether_type"] = "IPv6" if is_ipv6(protocol) else "IPv4"
+    pointed_elsewhere = attrs.get("remote_group_id") or attrs.get("remote_ip_prefix")
+    if not pointed_elsewhere:
+        attrs["remote_ip_prefix"] = (
+            "::/0" if attrs["ether_type"] == "IPv6" else "0.0.0.0/0"
+        )
+    return connection.network.create_security_group_rule(**attrs)
+
+
+def groups_to_choose(connection):
+    """Return the security groups as picker options."""
+    return [(g.id, g.name) for g in connection.network.security_groups()]
+
+
+def directions(connection):
+    """Return the directions a rule may apply to. The CLI defaults to
+    ingress."""
+    return [("ingress", "ingress"), ("egress", "egress")]
+
+
+def ethertypes(connection):
+    """Return the ethertypes a rule may carry."""
+    return [("IPv4", "IPv4"), ("IPv6", "IPv6")]
+
 ########################################################################
 # Block storage: volumes
 ########################################################################
@@ -897,6 +1017,91 @@ CATALOGUE = {
                     ),
                     "{name} will be deleted, and anything relying on its rules "
                     "will stop being allowed through.",
+                ),
+            ),
+        ),
+        Resource(
+            slug="security-group-rules",
+            heading="Security group rules",
+            service="network",
+            # What the CLI narrows this listing by. It parses
+            # --ethertype as well but never sends it, so that one is
+            # left out rather than copied as a filter that does nothing.
+            filters=(
+                Filter("security_group_id", "Security group"),
+                Filter("protocol", "IP protocol"),
+                Filter("direction", "Direction"),
+            ),
+            index=lambda connection, **q: (
+                connection.network.security_group_rules(**q)
+            ),
+            fetch=lambda connection, name: (
+                connection.network.get_security_group_rule(name)
+            ),
+            columns=rule_list,
+            details=rule_details,
+            empty="No security group rules in this project.",
+            create_form=(
+                Entry(
+                    "security_group_id",
+                    "Security group",
+                    kind="choose",
+                    required=True,
+                    options=groups_to_choose,
+                ),
+                Entry(
+                    "direction",
+                    "Direction",
+                    kind="choose",
+                    options=directions,
+                    hint="ingress unless set",
+                ),
+                Entry(
+                    "ether_type",
+                    "Ethertype",
+                    kind="choose",
+                    options=ethertypes,
+                    hint="follows the protocol unless set",
+                ),
+                Entry("protocol", "IP protocol", hint="tcp, udp, icmp, 0-255 or any"),
+                Entry(
+                    "port_range_min",
+                    "Port range start",
+                    kind="number",
+                    minimum=0,
+                    hint="or the ICMP type",
+                ),
+                Entry(
+                    "port_range_max",
+                    "Port range end",
+                    kind="number",
+                    minimum=0,
+                    hint="or the ICMP code",
+                ),
+                Entry(
+                    "remote_ip_prefix",
+                    "Remote IP address block",
+                    hint="0.0.0.0/0",
+                ),
+                Entry(
+                    "remote_group_id",
+                    "Remote security group",
+                    kind="choose",
+                    options=groups_to_choose,
+                    hint="in place of an address block",
+                ),
+                Entry("description", "Description"),
+            ),
+            create=security_group_rule,
+            # `openstack security group rule` has no set command. A rule
+            # is replaced rather than changed.
+            actions=(
+                deletion(
+                    lambda connection, name: (
+                        connection.network.delete_security_group_rule(name)
+                    ),
+                    "{name} will be deleted, and the traffic it allows will "
+                    "stop being allowed through.",
                 ),
             ),
         ),

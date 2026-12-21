@@ -41,6 +41,21 @@ CHOICES = {
     "ip_version": ("4", "4"),
     "disk_format": ("raw", "raw"),
     "container_format": ("bare", "bare"),
+    "security_group_id": ("group-1", "default"),
+    "remote_group_id": ("group-1", "default"),
+    "direction": ("ingress", "ingress"),
+    "ether_type": ("IPv4", "IPv4"),
+}
+
+# Kinds whose create fills in a value the form left blank, because the
+# CLI fills in the same one. Everything else sends only what was typed.
+DEFAULTED = {
+    "security-group-rules": {
+        "direction",
+        "ether_type",
+        "protocol",
+        "remote_ip_prefix",
+    },
 }
 
 
@@ -79,6 +94,9 @@ def cloud(client):
     connection.image.images.return_value = offering("image_id")
     # Three picker fields draw on the same call.
     connection.network.networks.return_value = offering("networks")
+    # Two more do: a rule names the group it belongs to and may name
+    # another as its remote end.
+    connection.network.security_groups.return_value = offering("security_group_id")
 
     made = mock.MagicMock()
     made.id, made.name = "new-id", "a-thing"
@@ -171,8 +189,9 @@ class TestTheForm:
 
     def test_an_empty_optional_field_is_not_sent(self, client, cloud, kind):
         client.post(form_at(kind), data=enough_for(kind))
+        defaulted = DEFAULTED.get(kind, frozenset())
         for entry in resources.CATALOGUE[kind].create_form:
-            if not entry.required:
+            if not entry.required and entry.name not in defaulted:
                 assert entry.name not in sent(cloud, kind)
 
     def test_a_refusal_comes_back_to_the_form(self, client, cloud, kind):

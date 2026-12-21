@@ -15,6 +15,11 @@
   {% for entry in entries %}
   <label for="new-{{ entry.name }}">
     {{ entry.label }}{% if not entry.required %} <span class="why">optional</span>{% endif %}
+    {# A placeholder carries the hint on a text field. A select has no
+       room for one, so it is spelled out here. #}
+    {% if entry.kind == "choose" and entry.hint %}
+    <span class="why">{{ entry.hint }}</span>
+    {% endif %}
   </label>
   {% if entry.kind == "choose" %}
   <select id="new-{{ entry.name }}"
