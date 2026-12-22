@@ -255,6 +255,9 @@ def _one_page(resource, connection, query):
 REFUSED_OUTRIGHT = (
     openstack.exceptions.InvalidRequest,
     openstack.exceptions.DuplicateResource,
+    # Raised here rather than by the SDK, where the request cannot be
+    # made at all: attaching a floating IP to a server with no port.
+    resources.Impossible,
 )
 
 
@@ -321,15 +324,24 @@ def create(project_id, kind):
         )
 
 
-def _choices(entries, connection):
+def _choices(entries, connection, item=None):
     """Return the options for each picker, retrieved from the cloud.
 
     Treated as an enrichment. A service that does not respond leaves an
     empty picker and a notice, rather than an undrawn page.
+
+    An entry declaring ``options_of`` is asked about the resource being
+    acted upon, so that detaching a volume offers the ones attached.
     """
+
+    def ask(entry):
+        if entry.options_of is not None:
+            return list(entry.options_of(connection, item))
+        return list(entry.options(connection))
+
     return {
         entry.name: errors.optionally(
-            lambda chooser=entry: list(chooser.options(connection)),
+            lambda chooser=entry: ask(chooser),
             [],
             about=f"the {entry.label.lower()} list",
         )
@@ -471,7 +483,7 @@ def act(project_id, kind, item_id, action):
         found = resource.fetch(connection, item_id)
         named = found.name or item_id
         asked, attrs, wrong = {}, {}, None
-        offered = _choices(doing.form, connection)
+        offered = _choices(doing.form, connection, found)
         if doing.form:
             if flask.request.form.get("filled") != doing.name:
                 # The action wants values first, as `image import` wants
@@ -517,7 +529,7 @@ def act(project_id, kind, item_id, action):
             # it: import_image needs the image's disk and container
             # formats.
             doing.perform(connection, found, **attrs)
-        except openstack.exceptions.SDKException as failure:
+        except (openstack.exceptions.SDKException, resources.Impossible) as failure:
             said = _refusal(failure)
             if said is None:
                 raise

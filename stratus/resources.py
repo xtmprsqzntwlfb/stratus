@@ -11,6 +11,7 @@ OpenStack. This module is arranged by service.
 
 import typing
 
+import openstack.exceptions
 import os_service_types
 from openstack.image.v2.image import Image
 
@@ -235,6 +236,132 @@ def server_details(connection, server):
         shown["power_state"] = power_state(shown["power_state"])
 
     return rendered(shown, SERVER_SHOW_FORMATTED)
+
+########################################################################
+# Compute: what a server is attached to
+########################################################################
+
+# `openstack server add floating ip`, `add volume` and `add security
+# group`, and the three that undo them. Each joins a server to a
+# resource of another kind, so each form offers the candidates rather
+# than asking for an id to be typed.
+
+
+class Impossible(Exception):
+    """The request cannot be made, so the service is not asked.
+
+    Carries wording for the reader. The CLI raises CommandError in the
+    same places.
+    """
+
+
+def ports_of(connection, server):
+    return list(connection.network.ports(device_id=server.id))
+
+
+def free_floating_ips(connection):
+    """Return the floating IPs that reach nothing yet."""
+    return [
+        (ip.id, ip.floating_ip_address)
+        for ip in connection.network.ips()
+        if not ip.port_id
+    ]
+
+
+def floating_ips_on(connection, server):
+    """Return the floating IPs reaching this server."""
+    reaching = {port.id for port in ports_of(connection, server)}
+    return [
+        (ip.id, ip.floating_ip_address)
+        for ip in connection.network.ips()
+        if ip.port_id in reaching
+    ]
+
+
+def free_volumes(connection):
+    """Return the volumes that are not attached to anything."""
+    return [
+        (volume.id, volume.name or volume.id)
+        for volume in connection.block_storage.volumes()
+        if volume.status == "available"
+    ]
+
+
+def volumes_on(connection, server):
+    """Return the volumes attached to this server."""
+    return [
+        (volume.id, volume.name or volume.id)
+        for volume in connection.block_storage.volumes()
+        if any(
+            joined_at.get("server_id") == server.id
+            for joined_at in volume.attachments or ()
+        )
+    ]
+
+
+def groups_on(connection, server):
+    """Return the server's security groups.
+
+    Nova sends these with the server, so no further request is made.
+    """
+    return [(group["name"], group["name"]) for group in server.security_groups or ()]
+
+
+def attach_floating_ip(connection, server, floating_ip_id=None, **_):
+    """Associate a floating IP with one of the server's ports.
+
+    A server may have several ports and only some of them reach an
+    external network. Neutron answers 404 for a port with no gateway to
+    the floating IP's network, so each is tried until one is accepted,
+    as ``server add floating ip`` does. The last refusal stands if none
+    is.
+    """
+    ports = ports_of(connection, server)
+    if not ports:
+        raise Impossible("That server has no port to attach a floating IP to.")
+    refused = None
+    for port in ports:
+        try:
+            return connection.network.update_ip(floating_ip_id, port_id=port.id)
+        except openstack.exceptions.NotFoundException as missed:
+            refused = missed
+    raise refused
+
+
+def detach_floating_ip(connection, server, floating_ip_id=None, **_):
+    """Release a floating IP from the port it reaches."""
+    return connection.network.update_ip(floating_ip_id, port_id=None)
+
+
+def attach_volume(connection, server, volume_id=None, device=None, **_):
+    """Attach a volume, letting nova choose the device unless one is given."""
+    return connection.compute.create_volume_attachment(
+        server, volumeId=volume_id, device=device or None
+    )
+
+
+def detach_volume(connection, server, volume_id=None, **_):
+    """Detach a volume, reporting rather than ignoring an absent one."""
+    return connection.compute.delete_volume_attachment(
+        server, volume_id, ignore_missing=False
+    )
+
+
+def attach_security_group(connection, server, group=None, **_):
+    """Add a security group, named by whichever the picker could offer.
+
+    The string is passed through rather than wrapped in a name, as the
+    CLI wraps it. Nova's field is called name and accepts an id as
+    well, and the SDK fills it from the id where it has no name, so
+    either reaches nova intact. Adding offers ids, because the groups
+    are listed and neutron allows two of them the same name. Removing
+    offers names, because nova sends the server's groups with no ids.
+    """
+    return connection.compute.add_security_group_to_server(server, group)
+
+
+def detach_security_group(connection, server, group=None, **_):
+    return connection.compute.remove_security_group_from_server(server, group)
 
 ########################################################################
 # Compute: flavors
@@ -523,6 +650,10 @@ class Entry(typing.NamedTuple):
     minimum: int = 1
     # For a choose: connection -> [(value, label)].
     options: typing.Any = None
+    # For a choose on an action form, where what may be chosen depends
+    # on the resource being acted upon: connection, item -> them. An
+    # action that detaches something offers only what is attached.
+    options_of: typing.Any = None
     # Converts the chosen value into what the service expects.
     shape: typing.Any = None
 
@@ -781,6 +912,106 @@ CATALOGUE = {
                         name, "SOFT"
                     ),
                     "Rebooting {name}.",
+                ),
+                Action(
+                    "add-floating-ip",
+                    "Add floating IP",
+                    attach_floating_ip,
+                    "Gave {name} a floating IP.",
+                    form=(
+                        Entry(
+                            "floating_ip_id",
+                            "Floating IP",
+                            kind="choose",
+                            required=True,
+                            options=free_floating_ips,
+                            hint="one that reaches nothing yet",
+                        ),
+                    ),
+                ),
+                Action(
+                    "remove-floating-ip",
+                    "Remove floating IP",
+                    detach_floating_ip,
+                    "Took a floating IP away from {name}.",
+                    form=(
+                        Entry(
+                            "floating_ip_id",
+                            "Floating IP",
+                            kind="choose",
+                            required=True,
+                            options_of=floating_ips_on,
+                            hint="one reaching this server",
+                        ),
+                    ),
+                ),
+                Action(
+                    "add-volume",
+                    "Add volume",
+                    attach_volume,
+                    "Attached a volume to {name}.",
+                    form=(
+                        Entry(
+                            "volume_id",
+                            "Volume",
+                            kind="choose",
+                            required=True,
+                            options=free_volumes,
+                            hint="one that is available",
+                        ),
+                        Entry("device", "Device", hint="/dev/vdb"),
+                    ),
+                ),
+                Action(
+                    "remove-volume",
+                    "Remove volume",
+                    detach_volume,
+                    "Detached a volume from {name}.",
+                    form=(
+                        Entry(
+                            "volume_id",
+                            "Volume",
+                            kind="choose",
+                            required=True,
+                            options_of=volumes_on,
+                            hint="one attached to this server",
+                        ),
+                    ),
+                    confirm="A volume detached from {name} while it is "
+                            "running may leave the filesystem on it damaged.",
+                ),
+                Action(
+                    "add-security-group",
+                    "Add security group",
+                    attach_security_group,
+                    "Added a security group to {name}.",
+                    form=(
+                        Entry(
+                            "group",
+                            "Security group",
+                            kind="choose",
+                            required=True,
+                            options=groups_to_choose,
+                        ),
+                    ),
+                ),
+                Action(
+                    "remove-security-group",
+                    "Remove security group",
+                    detach_security_group,
+                    "Removed a security group from {name}.",
+                    form=(
+                        Entry(
+                            "group",
+                            "Security group",
+                            kind="choose",
+                            required=True,
+                            options_of=groups_on,
+                            hint="one this server carries",
+                        ),
+                    ),
+                    confirm="Traffic {name} allows only through that group "
+                            "will stop being allowed.",
                 ),
                 deletion(
                     lambda connection, name: connection.compute.delete_server(name),

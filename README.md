@@ -186,7 +186,7 @@ carries a button for each.
 
 | Kind | Operations |
 | --- | --- |
-| Servers | create, update, delete, start, stop, reboot |
+| Servers | create, update, delete, start, stop, reboot, add and remove a floating IP, a volume or a security group |
 | Networks, volumes, subnets, ports, security groups | create, update, delete |
 | Floating IPs | create, update, delete |
 | Flavors | create, update, delete |
@@ -200,6 +200,26 @@ missing id returns 404 and the message can name the resource.
 
 Every call is the plain one. The CLI's `--force`, `--cascade` and `--hard`
 default to off and are not sent.
+
+### Attaching one resource to another
+
+`server add floating ip`, `add volume` and `add security group`, and the
+three that undo them, each take a resource of another kind. The form
+offers the candidates rather than asking for an id, and which candidates
+depends on the direction: attaching offers what is free, detaching offers
+what the server already has. A picker whose options depend on the
+resource being acted upon declares `options_of` in place of `options`,
+and is asked about that resource.
+
+Adding a security group offers ids, because the groups are listed and
+neutron allows two of them the same name. Removing one offers names,
+because nova sends the server's groups with no ids. Nova's field accepts
+either.
+
+A server may have several ports and only some of them reach an external
+network. Attaching a floating IP tries each in turn and keeps the first
+neutron accepts, as `server add floating ip` does. A server with no port
+at all is told so without the request being made.
 
 An operation that cannot be undone asks first, on a page naming the
 resource. The CLI does not confirm, but a button is easier to press by

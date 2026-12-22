@@ -18,10 +18,17 @@ LOGGED_IN = {
     "token": "a-token",
 }
 SERVER_ACTIONS = resources.CATALOGUE["servers"].actions
-# Verbs that act at once, and verbs that ask first. They behave
-# differently enough to deserve different tests.
-VERBS = [doing.name for doing in SERVER_ACTIONS if not doing.confirm]
-ASKING = [doing.name for doing in SERVER_ACTIONS if doing.confirm]
+# Verbs that act at once, verbs that ask a question first, and verbs
+# that collect values first. They behave differently enough to deserve
+# different tests. An attachment does both: it collects and, where it
+# breaks something, asks.
+VERBS = [
+    doing.name for doing in SERVER_ACTIONS if not doing.confirm and not doing.form
+]
+ASKING = [
+    doing.name for doing in SERVER_ACTIONS if doing.confirm and not doing.form
+]
+COLLECTING = [doing.name for doing in SERVER_ACTIONS if doing.form]
 
 
 @pytest.fixture
@@ -194,6 +201,17 @@ class TestWhatIsNotOffered:
     def test_there_are_such_pairs_to_check(self):
         """Guards the list above against quietly becoming empty."""
         assert UNDECLARED
+
+    def test_every_action_belongs_to_one_of_the_three_groups(self):
+        """A new action is tested somewhere, not skipped by all of them.
+
+        The groups above are each a filter over the same tuple, so an
+        action matching none of them would run no tests at all. Those
+        that collect values are covered in test_attachments.py.
+        """
+        grouped = VERBS + ASKING + COLLECTING
+        assert sorted(grouped) == sorted(doing.name for doing in SERVER_ACTIONS)
+        assert len(grouped) == len(set(grouped))
 
 
 class TestOtherWaysIn:
