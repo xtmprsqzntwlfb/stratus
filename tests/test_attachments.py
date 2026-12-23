@@ -158,6 +158,15 @@ class TestWhatThePickersOffer:
         assert "default" in page
         cloud.network.security_groups.assert_called_once()
 
+    def test_and_only_in_this_project(self, client, cloud):
+        """Neutron shows an administrator every project's groups, and
+        most clouds call one of them default. An unnarrowed picker
+        offers several entries reading the same word."""
+        cloud.current_project_id = PROJECT
+        form_for(client, "add-security-group", cloud)
+        sent = cloud.network.security_groups.call_args.kwargs
+        assert sent == {"project_id": PROJECT}
+
     def test_a_volume_with_no_name_is_offered_by_id(self, client, cloud):
         cloud.block_storage.volumes.return_value = [a_volume("vol-bare", None)]
         page = form_for(client, "add-volume", cloud)
@@ -190,19 +199,25 @@ class TestAttachingAFloatingIp:
         tried = [call.kwargs["port_id"] for call in cloud.network.update_ip.mock_calls]
         assert tried == ["port-1", "port-2"]
 
-    def test_the_last_refusal_stands_if_no_port_takes_it(self, client, cloud):
+    def test_neutron_says_why_when_no_port_takes_it(self, client, cloud):
+        """The CLI prints this. A blank 404 page would lose it.
+
+        Neutron's wording names the network and the subnet that cannot
+        reach it, which is the only thing that explains the refusal.
+        """
         cloud.network.ports.return_value = [a_port("port-1"), a_port("port-2")]
         cloud.network.update_ip.side_effect = (
-            openstack.exceptions.NotFoundException("no gateway")
+            openstack.exceptions.NotFoundException(
+                "External network a is not reachable from subnet b."
+            )
         )
         response = client.post(
             f"{HERE}/add-floating-ip",
             data={"filled": "add-floating-ip", "floating_ip_id": "fip-free"},
             follow_redirects=True,
         )
-        # A 404 is not a refusal to report on the page, so the boundary
-        # has it, and the page is the ordinary absence.
-        assert response.status_code == 404
+        assert response.status_code == 200
+        assert "is not reachable from subnet b" in response.get_data(as_text=True)
 
     def test_a_server_with_no_port_is_told_so_rather_than_asked(
         self, client, cloud
@@ -249,6 +264,14 @@ class TestVolumes:
         )
         sent = cloud.compute.create_volume_attachment.call_args.kwargs
         assert sent["device"] == "/dev/vdc"
+
+    def test_the_question_says_what_is_leaving_what(self, client, cloud):
+        """"Remove volume plum?" reads as though the volume were plum."""
+        page = client.post(
+            f"{HERE}/remove-volume",
+            data={"filled": "remove-volume", "volume_id": "vol-here"},
+        ).get_data(as_text=True)
+        assert "<h1>Remove a volume from plum?</h1>" in page
 
     def test_detaching_asks_first(self, client, cloud):
         """Pulling a disk out of a running server deserves a question."""

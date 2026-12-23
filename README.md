@@ -214,18 +214,31 @@ and is asked about that resource.
 Adding a security group offers ids, because the groups are listed and
 neutron allows two of them the same name. Removing one offers names,
 because nova sends the server's groups with no ids. Nova's field accepts
-either.
+either. The picker is narrowed to the project, unlike the listing:
+neutron shows an administrator every project's groups, most clouds call
+one of them default, and only a group in the server's own project can be
+added anyway.
 
 A server may have several ports and only some of them reach an external
 network. Attaching a floating IP tries each in turn and keeps the first
 neutron accepts, as `server add floating ip` does. A server with no port
 at all is told so without the request being made.
 
+Where no port is accepted, neutron's own wording is shown, naming the
+network and the subnet that cannot reach it. That 404 is one of the few
+not treated as an absence, because both the server and the address were
+chosen from this project and the refusal concerns the route between
+them. The CLI prints the same explanation.
+
 An operation that cannot be undone asks first, on a page naming the
 resource. The CLI does not confirm, but a button is easier to press by
 accident than a command is to type. The confirmation names its action, so
 one cannot be replayed as another. After a delete the browser returns to the
 listing.
+
+The question is headed by the verb and the resource, as "Delete plum?".
+A verb taking something else sets its own heading, because "Remove
+volume plum?" reads as though the volume were called plum.
 
 A service refusing an operation is not an application failure. Any 4xx
 other than 401, 403 and 404 is the service explaining why it will not do

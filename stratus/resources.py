@@ -313,8 +313,13 @@ def attach_floating_ip(connection, server, floating_ip_id=None, **_):
     A server may have several ports and only some of them reach an
     external network. Neutron answers 404 for a port with no gateway to
     the floating IP's network, so each is tried until one is accepted,
-    as ``server add floating ip`` does. The last refusal stands if none
-    is.
+    as ``server add floating ip`` does.
+
+    Where none is, neutron's own wording is reported. That 404 is not
+    an absence: both the server and the address were chosen from this
+    project, so naming the reason discovers nothing, and the reason is
+    about the route between them. Left to the boundary it would become
+    a blank "not found" page, where the CLI prints the explanation.
     """
     ports = ports_of(connection, server)
     if not ports:
@@ -325,7 +330,7 @@ def attach_floating_ip(connection, server, floating_ip_id=None, **_):
             return connection.network.update_ip(floating_ip_id, port_id=port.id)
         except openstack.exceptions.NotFoundException as missed:
             refused = missed
-    raise refused
+    raise Impossible(errors.reason(refused))
 
 
 def detach_floating_ip(connection, server, floating_ip_id=None, **_):
@@ -517,8 +522,21 @@ def security_group_rule(connection, **attrs):
 
 
 def groups_to_choose(connection):
-    """Return the security groups as picker options."""
-    return [(g.id, g.name) for g in connection.network.security_groups()]
+    """Return this project's security groups as picker options.
+
+    Narrowed to the project, unlike the listing. Neutron shows an
+    administrator every project's groups, and most clouds call one of
+    them default, so an unnarrowed picker offers several entries
+    reading "default" of which only one can be chosen. Nova resolves a
+    group within the server's project and a rule belongs to a group in
+    its own, so the rest are not candidates at all.
+    """
+    return [
+        (group.id, group.name)
+        for group in connection.network.security_groups(
+            project_id=connection.current_project_id
+        )
+    ]
 
 
 def directions(connection):
@@ -629,6 +647,11 @@ class Action(typing.NamedTuple):
     # The CLI does not confirm, but a button is easier to press by
     # accident than a command is to type.
     confirm: str = ""
+    # The heading of that question, formatted with {name}. The default
+    # reads for a verb taking the resource itself, as "Delete plum?"
+    # does. A verb taking something else needs its own: "Remove volume
+    # plum?" reads as though the volume were called plum.
+    heading: str = ""
     # Whether the resource no longer exists afterwards.
     vanishes: bool = False
 
@@ -977,6 +1000,7 @@ CATALOGUE = {
                             hint="one attached to this server",
                         ),
                     ),
+                    heading="Remove a volume from {name}?",
                     confirm="A volume detached from {name} while it is "
                             "running may leave the filesystem on it damaged.",
                 ),
@@ -1010,6 +1034,7 @@ CATALOGUE = {
                             hint="one this server carries",
                         ),
                     ),
+                    heading="Remove a security group from {name}?",
                     confirm="Traffic {name} allows only through that group "
                             "will stop being allowed.",
                 ),

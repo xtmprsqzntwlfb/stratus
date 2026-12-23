@@ -512,7 +512,11 @@ def act(project_id, kind, item_id, action):
             # replayed as another.
             return flask.render_template(
                 "confirm.html",
-                heading=f"{doing.label} {named}?",
+                heading=(
+                    doing.heading.format(name=named)
+                    if doing.heading
+                    else f"{doing.label} {named}?"
+                ),
                 question=doing.confirm.format(name=named),
                 verb=doing.name,
                 label=doing.label,
