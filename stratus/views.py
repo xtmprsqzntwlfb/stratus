@@ -588,7 +588,7 @@ def item(project_id, kind, item_id):
             heading=found.name or found.id,
             crumbs=_crumbs(project_id, connection, resource),
             fields=resource.details(connection, found),
-            actions=resource.actions,
+            actions=resource.offered_for(found),
             updatable=resource.updatable,
             project_id=project_id,
             kind=kind,

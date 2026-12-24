@@ -186,7 +186,7 @@ carries a button for each.
 
 | Kind | Operations |
 | --- | --- |
-| Servers | create, update, delete, start, stop, reboot, add and remove a floating IP, a volume or a security group |
+| Servers | create, update, delete, start, stop, reboot, pause, suspend, lock, shelve, rescue and their reverses, resize, rebuild, add and remove a floating IP, a volume or a security group |
 | Networks, volumes, subnets, ports, security groups | create, update, delete |
 | Floating IPs | create, update, delete |
 | Flavors | create, update, delete |
@@ -199,7 +199,22 @@ CLI resolves a name before acting, the resource is fetched first, so a
 missing id returns 404 and the message can name the resource.
 
 Every call is the plain one. The CLI's `--force`, `--cascade` and `--hard`
-default to off and are not sent.
+default to off and are not sent, and so are `server lock --reason` and
+`server rescue --image`.
+
+A verb is offered whatever state the resource is in, as the CLI offers
+it, and the service explains any it will not do: pressing Rescue on a
+shelved server reports nova's own "Cannot 'rescue' instance while it is
+in vm_state shelved_offloaded". The exception is a verb that ends a
+state rather than standing on its own. Confirming or reverting a resize
+appears only while the server is in `VERIFY_RESIZE`, because outside it
+there is nothing to end. Those verbs declare `when` on the action; the
+route still answers, since nova decides.
+
+A rebuild with no image chosen uses the image the server already runs,
+as `server rebuild` does with no `--image`. A server booted from a
+volume runs no image, so it is asked for one rather than guessed at,
+which is also where the CLI stops.
 
 ### Attaching one resource to another
 

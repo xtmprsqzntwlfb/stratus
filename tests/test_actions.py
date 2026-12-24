@@ -1,5 +1,6 @@
 """Doing something, and proving the form came from here."""
 
+import operator
 import re
 import unittest.mock as mock
 
@@ -17,7 +18,8 @@ LOGGED_IN = {
     "user_domain_name": "Default",
     "token": "a-token",
 }
-SERVER_ACTIONS = resources.CATALOGUE["servers"].actions
+SERVERS = resources.CATALOGUE["servers"]
+SERVER_ACTIONS = SERVERS.actions
 # Verbs that act at once, verbs that ask a question first, and verbs
 # that collect values first. They behave differently enough to deserve
 # different tests. An attachment does both: it collects and, where it
@@ -40,6 +42,7 @@ def cloud(client):
     connection.session.auth.get_access.return_value.project_name = "admin"
     found = mock.MagicMock()
     found.id, found.name = SERVER, "plum"
+    found.status = "ACTIVE"
     found.to_dict.return_value = {"id": SERVER, "name": "plum"}
     connection.compute.get_server.return_value = found
     connection.compute.servers.return_value = []
@@ -49,6 +52,18 @@ def cloud(client):
 
 def url(action, kind="servers", item=SERVER):
     return f"/projects/{PROJECT}/{kind}/{item}/{action}"
+
+
+def acted(cloud, verb):
+    """The proxy call this verb makes, per its own declaration.
+
+    Probed rather than spelled out from the verb. Most are the verb
+    with _server after it, but resize-confirm calls
+    confirm_server_resize, so the name cannot be derived.
+    """
+    probe = mock.MagicMock()
+    resources.CATALOGUE["servers"].action(verb).perform(probe, mock.MagicMock())
+    return operator.attrgetter(probe.mock_calls[0][0])(cloud)
 
 
 class TestTheGuard:
@@ -132,7 +147,7 @@ def keystone_granted():
 class TestThePowerVerbs:
     def test_it_reaches_the_cloud(self, client, cloud, verb):
         client.post(url(verb))
-        assert getattr(cloud.compute, f"{verb}_server").called
+        assert acted(cloud, verb).called
 
     def test_it_sends_you_back_to_the_thing(self, client, cloud, verb):
         response = client.post(url(verb))
@@ -150,11 +165,11 @@ class TestThePowerVerbs:
             openstack.exceptions.NotFoundException("gone")
         )
         assert client.post(url(verb)).status_code == 404
-        assert not getattr(cloud.compute, f"{verb}_server").called
+        assert not acted(cloud, verb).called
 
     def test_a_refusal_is_reported_not_raised(self, client, cloud, verb):
         """Nova says 409 for a verb that does not apply. Not a bug."""
-        getattr(cloud.compute, f"{verb}_server").side_effect = (
+        acted(cloud, verb).side_effect = (
             openstack.exceptions.ConflictException("no", http_status=409)
         )
         response = client.post(url(verb), follow_redirects=True)
@@ -162,19 +177,19 @@ class TestThePowerVerbs:
         assert "was refused" in response.get_data(as_text=True)
 
     def test_a_bad_request_is_reported_too(self, client, cloud, verb):
-        getattr(cloud.compute, f"{verb}_server").side_effect = (
+        acted(cloud, verb).side_effect = (
             openstack.exceptions.BadRequestException("no", http_status=400)
         )
         assert client.post(url(verb), follow_redirects=True).status_code == 200
 
     def test_a_real_outage_is_still_an_outage(self, client, cloud, verb):
-        getattr(cloud.compute, f"{verb}_server").side_effect = (
+        acted(cloud, verb).side_effect = (
             keystoneauth1.exceptions.ConnectFailure("refused")
         )
         assert client.post(url(verb)).status_code == 503
 
     def test_an_expired_token_still_ends_the_session(self, client, cloud, verb):
-        getattr(cloud.compute, f"{verb}_server").side_effect = (
+        acted(cloud, verb).side_effect = (
             keystoneauth1.exceptions.Unauthorized()
         )
         assert client.post(url(verb)).headers["Location"] == "/login"
@@ -272,7 +287,7 @@ class TestWhatCannotBeUndone:
         assert response.headers["Location"] == f"/projects/{PROJECT}/servers"
 
     def test_but_a_refusal_leaves_you_where_you_were(self, client, cloud, verb):
-        getattr(cloud.compute, f"{verb}_server").side_effect = (
+        acted(cloud, verb).side_effect = (
             openstack.exceptions.ConflictException("no", http_status=409)
         )
         response = client.post(url(verb), data={"confirmed": verb})
@@ -290,9 +305,61 @@ class TestWhatCannotBeUndone:
 
 def test_the_button_is_on_the_page(client, cloud):
     page = client.get(f"/projects/{PROJECT}/servers/{SERVER}").get_data(as_text=True)
-    for doing in SERVER_ACTIONS:
+    for doing in SERVERS.offered_for(cloud.compute.get_server.return_value):
         assert f"/servers/{SERVER}/{doing.name}" in page
         assert f">{doing.label}<" in page
+
+
+class TestAVerbThatFinishesSomething:
+    """Confirming or reverting a resize applies in one state only.
+
+    Every other verb is offered whatever the state, as the CLI offers
+    it, and nova explains any it will not do. These two are different:
+    they end a state the resize began, and outside it there is nothing
+    for them to end.
+    """
+
+    FINISHING = ["resize-confirm", "resize-revert"]
+
+    def page(self, client, cloud, status):
+        cloud.compute.get_server.return_value.status = status
+        return client.get(
+            f"/projects/{PROJECT}/servers/{SERVER}"
+        ).get_data(as_text=True)
+
+    @pytest.mark.parametrize("verb", FINISHING)
+    def test_it_is_offered_while_the_resize_is_unconfirmed(
+        self, client, cloud, verb
+    ):
+        assert f"/servers/{SERVER}/{verb}" in self.page(
+            client, cloud, "VERIFY_RESIZE"
+        )
+
+    @pytest.mark.parametrize("verb", FINISHING)
+    def test_and_not_at_any_other_time(self, client, cloud, verb):
+        assert f"/servers/{SERVER}/{verb}" not in self.page(
+            client, cloud, "ACTIVE"
+        )
+
+    @pytest.mark.parametrize("verb", FINISHING)
+    def test_but_the_route_still_answers(self, client, cloud, verb):
+        """Withheld from the page, not forbidden. The CLI would allow
+        it, and nova is the one that decides."""
+        cloud.compute.get_server.return_value.status = "ACTIVE"
+        assert client.post(url(verb)).status_code == 302
+        assert acted(cloud, verb).called
+
+    @pytest.mark.parametrize("verb", FINISHING)
+    def test_a_status_nova_did_not_send_withholds_it(self, client, cloud, verb):
+        """Reading .upper() off None would be an error on the page."""
+        assert f"/servers/{SERVER}/{verb}" not in self.page(client, cloud, None)
+
+    def test_the_ordinary_verbs_are_offered_whatever_the_state(
+        self, client, cloud
+    ):
+        page = self.page(client, cloud, "SHELVED_OFFLOADED")
+        for verb in ("start", "stop", "pause", "shelve", "rescue"):
+            assert f"/servers/{SERVER}/{verb}" in page
 
 
 class TestAMessageDoesNotLinger:
@@ -374,8 +441,6 @@ class TestAMessageDoesNotLinger:
         assert "Shown without" in page
         assert self.refresh_in(page) is None
 
-
-import operator  # noqa: E402
 
 DELETABLE = sorted(
     kind for kind, r in resources.CATALOGUE.items() if r.action("delete")

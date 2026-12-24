@@ -238,6 +238,71 @@ def server_details(connection, server):
     return rendered(shown, SERVER_SHOW_FORMATTED)
 
 ########################################################################
+# Compute: the server lifecycle
+########################################################################
+
+# `openstack server pause`, `suspend`, `lock`, `shelve`, `rescue` and
+# their reverses, which are one call each and take nothing. Every
+# optional argument the CLI has defaults to off and is not sent, as
+# with --force and --hard elsewhere.
+LIFECYCLE = (
+    ("pause", "Pause", "pause_server", "Pausing {name}."),
+    ("unpause", "Unpause", "unpause_server", "Unpausing {name}."),
+    ("suspend", "Suspend", "suspend_server", "Suspending {name}."),
+    ("resume", "Resume", "resume_server", "Resuming {name}."),
+    ("lock", "Lock", "lock_server", "Locking {name}."),
+    ("unlock", "Unlock", "unlock_server", "Unlocking {name}."),
+    ("shelve", "Shelve", "shelve_server", "Shelving {name}."),
+    ("unshelve", "Unshelve", "unshelve_server", "Unshelving {name}."),
+    ("rescue", "Rescue", "rescue_server", "Rescuing {name}."),
+    ("unrescue", "Unrescue", "unrescue_server", "Restoring {name} from rescue."),
+)
+
+
+def lifecycle_actions():
+    """Build the verbs that take a server and nothing else."""
+
+    def one(verb, label, call, done):
+        return Action(
+            verb,
+            label,
+            lambda connection, server, _call=call, **_: getattr(
+                connection.compute, _call
+            )(server),
+            done,
+        )
+
+    return tuple(one(*described) for described in LIFECYCLE)
+
+
+def being_resized(server):
+    """Return whether nova is waiting to be told to keep a resize.
+
+    A resize leaves the server in VERIFY_RESIZE until it is confirmed
+    or reverted, and nothing else may be done to it meanwhile. The two
+    verbs that end that state are offered only while it lasts.
+    """
+    return (server.status or "").upper() == "VERIFY_RESIZE"
+
+
+def rebuild(connection, server, image_id=None, **_):
+    """Recreate a server from an image.
+
+    The image is optional, as it is for ``server rebuild``: left out,
+    the server is rebuilt from the image it already runs. A server
+    booted from a volume has no such image, and the CLI says so rather
+    than guessing.
+    """
+    if not image_id:
+        if not server.image or not server.image.id:
+            raise Impossible(
+                "An image is needed to rebuild a server booted from a volume."
+            )
+        image_id = server.image.id
+    return connection.compute.rebuild_server(server, image_id)
+
+
+########################################################################
 # Compute: what a server is attached to
 ########################################################################
 
@@ -654,6 +719,11 @@ class Action(typing.NamedTuple):
     heading: str = ""
     # Whether the resource no longer exists afterwards.
     vanishes: bool = False
+    # Where the verb completes a transaction rather than standing on
+    # its own, the states it applies in: item -> whether to offer it.
+    # Every other verb is offered always, as the CLI offers it, and
+    # refused by the service where the state is wrong.
+    when: typing.Any = None
 
 
 class Entry(typing.NamedTuple):
@@ -776,6 +846,17 @@ class Resource(typing.NamedTuple):
             if doing.name == name:
                 return doing
         return None
+
+    def offered_for(self, item):
+        """Return the verbs worth showing beside this one resource.
+
+        Only a verb completing a transaction is withheld. The rest are
+        offered whatever the state, as the CLI offers them, and the
+        service explains any it will not do.
+        """
+        return tuple(
+            doing for doing in self.actions if doing.when is None or doing.when(item)
+        )
 
     def query_from(self, given):
         """Return the declared filters present in the request.
@@ -1037,6 +1118,62 @@ CATALOGUE = {
                     heading="Remove a security group from {name}?",
                     confirm="Traffic {name} allows only through that group "
                             "will stop being allowed.",
+                ),
+            )
+            + lifecycle_actions()
+            + (
+                Action(
+                    "resize",
+                    "Resize",
+                    lambda connection, server, flavor_id=None, **_: (
+                        connection.compute.resize_server(server, flavor_id)
+                    ),
+                    "Resizing {name}.",
+                    form=(
+                        Entry(
+                            "flavor_id",
+                            "Flavor",
+                            kind="choose",
+                            required=True,
+                            options=flavors_to_choose,
+                        ),
+                    ),
+                ),
+                Action(
+                    "resize-confirm",
+                    "Confirm resize",
+                    lambda connection, server, **_: (
+                        connection.compute.confirm_server_resize(server)
+                    ),
+                    "Kept the new size of {name}.",
+                    when=being_resized,
+                ),
+                Action(
+                    "resize-revert",
+                    "Revert resize",
+                    lambda connection, server, **_: (
+                        connection.compute.revert_server_resize(server)
+                    ),
+                    "Put {name} back to its old size.",
+                    when=being_resized,
+                ),
+                Action(
+                    "rebuild",
+                    "Rebuild",
+                    rebuild,
+                    "Rebuilding {name}.",
+                    form=(
+                        Entry(
+                            "image_id",
+                            "Image",
+                            kind="choose",
+                            options=images_to_choose,
+                            hint="the one it already runs, unless set",
+                        ),
+                    ),
+                    heading="Rebuild {name}?",
+                    confirm="{name} is recreated from the image. Anything "
+                            "written to a disk that is not a volume is lost.",
                 ),
                 deletion(
                     lambda connection, name: connection.compute.delete_server(name),

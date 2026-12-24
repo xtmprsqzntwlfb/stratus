@@ -23,7 +23,17 @@ LOGGED_IN = {
     "token": "a-token",
 }
 SERVERS = resources.CATALOGUE["servers"]
-ATTACHMENTS = [doing.name for doing in SERVERS.actions if doing.form]
+# Named rather than filtered on "has a form", which now also catches
+# resize and rebuild. Those collect a value too, but join the server
+# to nothing.
+ATTACHMENTS = [
+    "add-floating-ip",
+    "remove-floating-ip",
+    "add-volume",
+    "remove-volume",
+    "add-security-group",
+    "remove-security-group",
+]
 
 
 def a_port(identifier, **over):
@@ -146,6 +156,15 @@ class TestWhatThePickersOffer:
         assert "data" in page
         assert "spare" not in page
         assert "theirs" not in page
+
+    def test_the_named_six_are_all_of_them(self):
+        """Guards the list above against a seventh going untested."""
+        joining = {
+            doing.name
+            for doing in SERVERS.actions
+            if doing.name.startswith(("add-", "remove-"))
+        }
+        assert joining == set(ATTACHMENTS)
 
     def test_a_group_to_remove_is_one_the_server_carries(self, client, cloud):
         """Nova sends these with the server, so nothing is asked for them."""
